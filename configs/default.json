@@ -1,0 +1,8 @@
+{
+ "LiveSeconds":1800,"LiveEntriesPerSecond":256,"Mode":"standard","Workers":2,"CPU":2,"MemoryMiB":384,
+ "MaxIndex":17179869184,"MaxFile":536870912,"MaxTotal":4294967296,"MaxExpanded":2147483648,
+ "MaxLine":262144,"Reserve":1073741824,"RateMiB":16,"MaxEntries":500000,
+ "WindowSeconds":900,"FailureCount":3,"Burst":120,"Fanout":100,
+ "LargeTransfer":10485760,"Timezone":"UTC","GapHours":72,
+ "TrustedUsers":[],"TrustedIPs":[],"Maintenance":[],"Exclude":[],"Paths":[]
+}

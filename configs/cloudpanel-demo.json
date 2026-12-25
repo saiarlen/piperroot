@@ -1,0 +1,32 @@
+{
+  "Mode": "targeted",
+  "LiveFilesOnly": true,
+  "ExactFiles": true,
+  "LiveSeconds": 120,
+  "LiveEntriesPerSecond": 32,
+  "RateMiB": 4,
+  "MaxFile": 67108864,
+  "MaxTotal": 268435456,
+  "Timezone": "Asia/Kolkata",
+  "Paths": [
+    "var/log/nginx/access.log",
+    "var/log/nginx/error.log",
+    "var/log/auth.log",
+    "home/synthetic-site/logs/nginx/access.log",
+    "home/synthetic-site/logs/php/error.log",
+    "exports/orders.ndjson",
+    "exports/storage.jsonl"
+  ],
+  "LogSources": {
+    "exports/orders.ndjson": {
+      "Module": "application",
+      "Fields": {"timestamp": "at", "app": "service/name", "request_id": "trace/id", "action": "event/name", "message": "event/message"}
+    },
+    "exports/storage.jsonl": {
+      "Module": "database",
+      "Engine": "MariaDB",
+      "Timezone": "UTC",
+      "Fields": {"timestamp": "at", "request_id": "trace/id", "statement": "audit/sql", "user": "actor", "database": "catalog", "object": "audit/target", "outcome": "audit/result", "rows_affected": "audit/changed", "table_rows_before": "audit/size"}
+    }
+  }
+}

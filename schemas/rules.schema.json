@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "maxItems": 512,
+  "items": {
+    "type": "object",
+    "required": [
+      "ID",
+      "Version",
+      "Category",
+      "Required",
+      "Description",
+      "Severity",
+      "Confidence",
+      "Field",
+      "Regex",
+      "FalsePositive",
+      "Next",
+      "Status",
+      "Reference"
+    ],
+    "properties": {
+      "ID": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.-]{1,80}$"
+      },
+      "Version": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "Severity": {
+        "enum": [
+          "INFORMATIONAL",
+          "LOW",
+          "MEDIUM",
+          "HIGH",
+          "CRITICAL"
+        ]
+      },
+      "Confidence": {
+        "enum": [
+          "Low",
+          "Medium",
+          "High"
+        ]
+      },
+      "Status": {
+        "enum": [
+          "Suspicious activity",
+          "Attack attempt observed",
+          "Anomaly requiring investigation",
+          "Insufficient evidence"
+        ]
+      },
+      "Category": {
+        "type": "string"
+      },
+      "Required": {
+        "type": "string"
+      },
+      "Description": {
+        "type": "string"
+      },
+      "Field": {
+        "type": "string"
+      },
+      "Regex": {
+        "type": "string"
+      },
+      "FalsePositive": {
+        "type": "string"
+      },
+      "Next": {
+        "type": "string"
+      },
+      "Reference": {
+        "type": "string"
+      },
+      "MITRE": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  }
+}

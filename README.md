@@ -1,0 +1,63 @@
+# PiperRoot
+
+PiperRoot investigates a Linux server from one Go binary. It inventories services and applications, scans selected files and logs, and connects related events in a UTC timeline. Review the results in the terminal or open the 15 CSV reports in the run directory.
+
+It works with or without a hosting panel. For example, on an Ubuntu host serving PHP and Python sites, PiperRoot can use Nginx virtual hosts, application files and listening processes to separate the sites. A shared log or listener may remain unattributed.
+
+## Choose the binary
+
+Run `uname -m` on the target host.
+
+| Result | Linux binary |
+| --- | --- |
+| `x86_64` | `piperroot-amd64` |
+| `aarch64` or `arm64` | `piperroot-arm64` |
+
+The binaries are statically linked. Go is required only to [build from source](docs/development.md). This checkout contains no published download URL. Local release builds and checksums belong in `dist/` and stay out of Git.
+
+## Investigate a server
+
+Use a private directory outside any website or shared folder. Verify the selected binary against a trusted checksum before running it with elevated privileges. Save it as `piperroot` and make it executable.
+
+```sh
+chmod 700 ./piperroot
+./piperroot --version
+./piperroot advanced plan --live --mode full
+sudo ./piperroot
+```
+
+The plan lists the selected paths and configured limits. The scan collects evidence, discovers applications, analyzes the copy and writes reports. In an interactive terminal it then opens the report browser. Use `--non-interactive` to exit after writing the reports.
+
+**Keep the entire evidence folder private.** Raw files may contain credentials, personal data and application secrets. Live reads can change access times. PiperRoot does not quarantine files, stop services or repair the host.
+
+### Try it with synthetic evidence
+
+With the Linux binary at `./piperroot`, run this example in an isolated container or VM. It needs no root privileges.
+
+```sh
+lab=$(mktemp -d)
+mkdir "$lab/input"
+printf '%s\n' '{"timestamp":"2026-01-01T00:00:00Z","message":"synthetic app event"}' \
+  > "$lab/input/app.log"
+./piperroot --root "$lab/input" --host lab-web \
+  --output "$lab/evidence" --non-interactive
+```
+
+Read the run path printed after `Reports`.
+
+## Read the results
+
+By default, each scan creates a new `evidence/<run>/` beside the executable. Use `--output` to choose a different private parent for runs. Reopen a run with `./piperroot open /absolute/path/to/run` as the account that owns the evidence.
+
+| Question | Reports |
+| --- | --- |
+| What did the scan cover or miss? | `summary.csv`, `investigation-gaps.csv` |
+| Which applications and processes were present? | `applications.csv`, `services.csv` |
+| What deserves review first? | `critical-findings.csv`, `all-findings.csv` |
+| What happened around that time? | `attack-timeline.csv`, `ssh.csv`, `processes.csv`, `network.csv` |
+| Is there evidence of database activity? | `databases.csv`, `suspicious-queries.csv` |
+| Which files or persistence mechanisms need inspection? | `malware.csv`, `file-changes.csv`, `persistence.csv` |
+
+Start with the gaps. A completed run can have `partial collection=true`. A missing path, unreadable file or collection limit can leave evidence unavailable. A suspicious request alone cannot establish successful exploitation.
+
+The [investigation guide](docs/investigation.md) covers collection scope, database visibility, integrity checks and cross-server correlation. The [development guide](docs/development.md) covers builds, isolated testing and the release workflow.

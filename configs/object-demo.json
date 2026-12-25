@@ -1,0 +1,10 @@
+{
+  "DatabaseBurstPerMinute": 30,
+  "DatabasePolicies": [{
+    "Engine": "PostgreSQL",
+    "Database": "shop",
+    "Objects": [
+      {"Object": "public.orders", "Readers": ["reader"], "Writers": ["writer"], "Exporters": []}
+    ]
+  }]
+}

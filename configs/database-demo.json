@@ -1,0 +1,6 @@
+{
+  "DatabasePolicies": [
+    {"Engine":"SQL Server","Database":"shop","Users":["analyst"],"Networks":["192.0.2.0/26"]},
+    {"Engine":"MongoDB","Database":"shop","Users":["batch"],"Networks":["192.0.2.0/24"]}
+  ]
+}

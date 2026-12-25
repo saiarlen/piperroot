@@ -1,0 +1,8 @@
+{
+  "WorkerPolicies": [
+    {"Cgroup":"/system.slice/jobs.service","Allowed":[
+      {"Executable":"/opt/jobs/run","UID":1200},
+      {"Executable":"/opt/jobs/check","UID":1201}
+    ]}
+  ]
+}

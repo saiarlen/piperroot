@@ -1,0 +1,13 @@
+{
+  "title": "Synthetic worker in maintenance mode",
+  "id": "demo-worker",
+  "level": "low",
+  "status": "test",
+  "falsepositives": ["Approved maintenance window"],
+  "logsource": {"product":"linux","category":"process_creation"},
+  "detection": {
+    "selection":{"Image|endswith":"/jobs/run","CommandLine|contains":["--inspect","--audit"]},
+    "filter":{"User":"maintainer"},
+    "condition":"selection and not filter"
+  }
+}

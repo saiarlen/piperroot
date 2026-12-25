@@ -1,0 +1,65 @@
+# Workstation and editor files
+.DS_Store
+/.serena/
+/.vscode/
+/.idea/
+*.swp
+*~
+
+# Local build and test output
+/piperroot
+/piperroot-amd64
+/piperroot-arm64
+/bin/
+/dist/
+*.test
+*.prof
+/coverage.out
+/coverage.html
+/.gocache/
+/.gomodcache/
+
+# Private inputs and operator settings
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.local.json
+/sources.json
+
+# Investigation folders and common output formats
+/cases/
+evidence/
+!/internal/evidence/
+/exports/
+/correlation/
+raw/
+case.json
+complete.json
+.complete
+*.sqlite*
+*.db
+*.db-shm
+*.db-wal
+*.pcap
+*.pcapng
+*.log
+*.jsonl
+*.csv
+*.journal
+findings.json
+evidence-integrity.json
+evidence-coverage.json
+investigation-summary.txt
+executive-summary.md
+full-investigation.md
+critical-findings.md
+recommended-actions.md
+
+# Local tests and their synthetic inputs
+*_test.go
+/tests/
+/fixtures/
