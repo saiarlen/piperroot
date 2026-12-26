@@ -53,6 +53,7 @@ type Summary struct {
 	AnalyzerVersion                                                           string
 	IndexBytes                                                                int64
 	IndexLimited                                                              bool `json:",omitempty"`
+	ReportLimited                                                             bool `json:",omitempty"`
 	IndexBatches                                                              int  `json:",omitempty"`
 	ArchiveMembers                                                            int
 	Engines                                                                   map[string]int
@@ -69,8 +70,9 @@ type Summary struct {
 }
 
 type ReportBatch struct {
-	AfterEvent, KeepAfter    int64
-	Records, Files, Findings int64
+	AfterEvent, KeepAfter                      int64
+	Records, Files, Findings, Unknown, Undated int64
+	Levels                                     map[string]int
 }
 
 const schema = `
@@ -617,7 +619,7 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 			if err := begin(); err != nil {
 				return err
 			}
-			err := correlateIndex(ctx, tx, o.Config, &s, add, exportedEvent)
+			err := correlateIndex(ctx, tx, o.Config, &s, add, exportedEvent, true)
 			if err == nil {
 				err = tx.Commit()
 				tx = nil
@@ -637,7 +639,10 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 			}
 		}
 		keepAfter := max(int64(0), next-reportLookback)
-		meta := ReportBatch{AfterEvent: exportedEvent, KeepAfter: keepAfter, Records: s.Records, Files: s.Files, Findings: s.Findings}
+		meta := ReportBatch{
+			AfterEvent: exportedEvent, KeepAfter: keepAfter, Records: s.Records, Files: s.Files,
+			Findings: s.Findings, Unknown: s.Unknown, Undated: s.Undated, Levels: maps.Clone(s.Levels),
+		}
 		if err := o.SaveBatch(ctx, db, meta); err != nil {
 			batchOutputErr = err
 			return err
@@ -834,7 +839,7 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 		if err := ev.Space(dir, o.Config.Reserve); err != nil {
 			return err
 		}
-		if err := correlateIndex(ctx, tx, o.Config, &s, add, 0); err != nil {
+		if err := correlateIndex(ctx, tx, o.Config, &s, add, 0, false); err != nil {
 			return err
 		}
 		return tx.Commit()

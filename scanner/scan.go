@@ -249,7 +249,7 @@ func Run(ctx context.Context, o Options) (reportDir string, result analysis.Summ
 		defer reader.Close()
 		opts.OpenSource = reader.Open
 		if o.Baseline == "" {
-			journal, err = reports.NewBatchJournal(run, c.Reserve)
+			journal, err = reports.NewBatchJournal(run, c.Reserve, inv)
 			if err != nil {
 				return run, result, err
 			}
@@ -262,7 +262,13 @@ func Run(ctx context.Context, o Options) (reportDir string, result analysis.Summ
 	}
 	result, err = analysis.Analyze(ctx, opts)
 	if err != nil {
-		return run, result, err
+		if journal == nil || !errors.Is(err, reports.ErrReportSpace) || ctx.Err() != nil {
+			return run, result, err
+		}
+		result = journal.PartialSummary(result)
+		if info, statErr := os.Stat(filepath.Join(raw, opts.Run, analysis.DB)); statErr == nil {
+			result.IndexBytes = info.Size()
+		}
 	}
 	o.Progress("Write reports", result.Files, result.Records, result.Expanded)
 	if journal != nil {

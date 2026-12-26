@@ -285,6 +285,7 @@ func (b *bundle) write(ctx context.Context, rows reportRows, s analysis.Summary,
 		b.row("summary", "Temporary index bytes", number(s.IndexBytes))
 		b.row("summary", "Temporary index limit bytes", number(s.Settings.MaxIndex))
 		b.row("summary", "Temporary index limit reached", strconv.FormatBool(s.IndexLimited))
+		b.row("summary", "Report storage limit reached", strconv.FormatBool(s.ReportLimited))
 		b.row("summary", "Saved index batches", strconv.Itoa(s.IndexBatches))
 	} else {
 		b.row("summary", "Evidence files", strconv.Itoa(s.Case.Files))

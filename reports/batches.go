@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"piperroot/discovery"
 	"piperroot/internal/analysis"
@@ -28,19 +30,27 @@ type batchRow struct {
 // BatchJournal preserves report data before the temporary index is reused.
 // It is removed once the final checksummed reports have been written.
 type BatchJournal struct {
-	f       *os.File
-	path    string
-	reserve int64
-	seen    map[int64]bool
+	f              *os.File
+	path           string
+	reserve        int64
+	exportOverhead int64
+	seen           map[int64]bool
+	saved          analysis.ReportBatch
+	savedBytes     int64
 }
 
-func NewBatchJournal(dir string, reserve int64) (*BatchJournal, error) {
+var ErrReportSpace = errors.New("report storage limit reached")
+
+func NewBatchJournal(dir string, reserve int64, inv *discovery.Inventory) (*BatchJournal, error) {
 	path := filepath.Join(dir, "report-batches.jsonl")
 	f, err := ev.New(path)
 	if err != nil {
 		return nil, err
 	}
-	return &BatchJournal{f: f, path: path, reserve: reserve, seen: make(map[int64]bool)}, nil
+	return &BatchJournal{
+		f: f, path: path, reserve: reserve, seen: make(map[int64]bool),
+		exportOverhead: 2<<20 + int64(len(inv.Sites)+len(inv.Services))*4096,
+	}, nil
 }
 
 func (j *BatchJournal) Close() error {
@@ -59,42 +69,56 @@ func (j *BatchJournal) Save(ctx context.Context, db *sql.DB, batch analysis.Repo
 	}
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, j.f.Truncate(before))
+			_, seekErr := j.f.Seek(before, io.SeekStart)
+			err = errors.Join(err, j.f.Truncate(before), seekErr, j.f.Sync())
 		}
 	}()
+	seen := maps.Clone(j.seen)
 	buffer := bufio.NewWriter(j.f)
-	enc := json.NewEncoder(buffer)
-	n := 0
+	dir := filepath.Dir(j.path)
+	size := before
 	write := func(row batchRow) error {
-		if n%128 == 0 {
-			if err := ev.Space(filepath.Dir(j.path), j.reserve); err != nil {
-				return err
-			}
+		data, err := json.Marshal(row)
+		if err != nil {
+			return err
 		}
-		n++
-		return enc.Encode(row)
+		data = append(data, '\n')
+		size += int64(len(data))
+		// Findings can appear in several CSVs. Leave space to expand the
+		// compact journal into those reports while the journal still exists.
+		needed := j.reserve + j.exportOverhead + 8*size + int64(buffer.Buffered()+len(data))
+		if err := ev.Space(dir, needed); err != nil {
+			if errors.Is(err, ev.ErrSpaceReserve) {
+				return ErrReportSpace
+			}
+			return err
+		}
+		_, err = buffer.Write(data)
+		return err
 	}
 	rows := indexedRows(db, true)
 	if err := rows.findings(ctx, func(f tl.Finding) error {
+		f.Event = reportEvent(f.Event)
 		return write(batchRow{Finding: &f})
 	}); err != nil {
 		return err
 	}
 	if err := rows.timeline(ctx, func(f tl.Finding) error {
 		e := f.Event
-		if j.seen[e.ID] {
+		if seen[e.ID] {
 			return nil
 		}
 		if e.ID > batch.KeepAfter {
-			j.seen[e.ID] = true
+			seen[e.ID] = true
 		}
+		e = reportEvent(e)
 		return write(batchRow{Event: &e})
 	}); err != nil {
 		return err
 	}
-	for id := range j.seen {
+	for id := range seen {
 		if id <= batch.KeepAfter {
-			delete(j.seen, id)
+			delete(seen, id)
 		}
 	}
 	if err := rows.coverage(ctx, false, func(c analysis.Coverage) error {
@@ -117,7 +141,33 @@ func (j *BatchJournal) Save(ctx context.Context, db *sql.DB, batch analysis.Repo
 	if err := buffer.Flush(); err != nil {
 		return err
 	}
-	return j.f.Sync()
+	if err := j.f.Sync(); err != nil {
+		return err
+	}
+	j.seen, j.saved, j.savedBytes = seen, batch, size
+	return nil
+}
+
+var exportedEventFields = strings.Fields("site ip user engine database outcome operation object rows pid ppid exe local destination time_basis endpoint status error_code setting configured_value event_count binlog_position binlog_server_id change_format lsn transaction change_first_line transaction_rows update_delete_rows before_fields after_fields wal_frames database_pages statement_count")
+
+func reportEvent(e tl.Event) tl.Event {
+	fields := make(map[string]string)
+	for _, name := range exportedEventFields {
+		if value, ok := e.Fields[name]; ok {
+			fields[name] = value
+		}
+	}
+	e.Fields, e.ScopeID = fields, ""
+	return e
+}
+
+func (j *BatchJournal) PartialSummary(s analysis.Summary) analysis.Summary {
+	last := j.saved
+	s.Records, s.Files, s.Findings = last.Records, last.Files, last.Findings
+	s.Unknown, s.Undated, s.Levels = last.Unknown, last.Undated, last.Levels
+	s.Case.Partial, s.ReportLimited = true, true
+	s.Warnings = append(s.Warnings, "Report storage limit reached. Findings and coverage from the saved batches are included. The rest of the scan is incomplete.")
+	return s
 }
 
 func (j *BatchJournal) read(ctx context.Context, emit func(batchRow) error) error {
@@ -126,7 +176,14 @@ func (j *BatchJournal) read(ctx context.Context, emit func(batchRow) error) erro
 		return err
 	}
 	defer f.Close()
-	dec := json.NewDecoder(ev.Reader{Ctx: ctx, R: f})
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st.Size() < j.savedBytes {
+		return errors.New("saved report batches are incomplete")
+	}
+	dec := json.NewDecoder(ev.Reader{Ctx: ctx, R: io.LimitReader(f, j.savedBytes)})
 	for {
 		var row batchRow
 		if err := dec.Decode(&row); err != nil {

@@ -13,7 +13,7 @@ import (
 
 const reportLookback = 256
 
-func correlateIndex(ctx context.Context, tx *sql.Tx, config configs.Config, s *Summary, add correlation.Add, after int64) error {
+func correlateIndex(ctx context.Context, tx *sql.Tx, config configs.Config, s *Summary, add correlation.Add, after int64, rolling bool) error {
 	if _, err := tx.ExecContext(ctx, `
 CREATE INDEX IF NOT EXISTS coverage_path ON coverage(path);
 CREATE INDEX IF NOT EXISTS entity ON links(scope,kind,value,sec,nano,event);
@@ -24,8 +24,13 @@ CREATE INDEX IF NOT EXISTS findings_event ON findings(event);
 CREATE INDEX IF NOT EXISTS findings_category ON findings(category,severity);`); err != nil {
 		return err
 	}
-	if s.Issues > 0 || s.Unknown > 0 || s.Undated > 0 || s.Discontinuities > 0 {
-		if _, err := tx.ExecContext(ctx, "UPDATE links SET hit=1 WHERE hit=2 AND source IN (SELECT path FROM coverage WHERE issue<>'' OR json_extract(body,'$.Unknown')>0 OR json_extract(body,'$.Undated')>0 OR json_extract(body,'$.Discontinuities')>0)"); err != nil {
+	if rolling || s.Issues > 0 || s.Unknown > 0 || s.Undated > 0 || s.Discontinuities > 0 {
+		// A source may still be streaming when a batch is correlated. Its
+		// coverage is unknown until the parser emits the final source metadata.
+		if _, err := tx.ExecContext(ctx, `
+UPDATE links SET hit=1 WHERE hit=2 AND (
+source IN (SELECT path FROM coverage WHERE issue<>'' OR json_extract(body,'$.Unknown')>0 OR json_extract(body,'$.Undated')>0 OR json_extract(body,'$.Discontinuities')>0)
+OR (? AND NOT EXISTS (SELECT 1 FROM coverage WHERE path=links.source AND coalesce(json_extract(body,'$.Member'),0)=0))); `, rolling); err != nil {
 			return err
 		}
 	}
