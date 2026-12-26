@@ -67,3 +67,9 @@ The release tag supplies the binary version. A tag of `v1.0.0` produces `1.0.0`.
 This flow requires a repository that permits adding assets after publication and supports GitHub artifact attestations. [Immutable releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository) require attaching files before publishing.
 
 Before staging changes, inspect `git status --short --untracked-files=all`. Local binaries and checksums in `dist/` can be regenerated with the build commands. Keep raw cases, private settings, credentials, and report bundles outside the source tree. The [ignore rules](../.gitignore) cover common names, including the local regression suite and fixtures.
+
+## GitHub Pages
+
+The public user page is in `docs/index.html`. To preview it locally, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory docs` and open [localhost:8000](http://127.0.0.1:8000/).
+
+To publish, open **Settings → Pages** on GitHub. Choose **Deploy from a branch**, select **main** and **/docs**, then save. The Pages site and binary releases have separate workflows. Keep all live scans and private reports outside the publishing folder. [GitHub Pages publishing sources](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)

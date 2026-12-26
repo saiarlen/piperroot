@@ -60,4 +60,4 @@ Start with **Why checks were incomplete** in the site details. The SQL injection
 | Is there evidence of database activity? | `databases.csv`, `suspicious-queries.csv` |
 | Which files or persistence mechanisms need inspection? | `malware.csv`, `file-changes.csv`, `persistence.csv` |
 
-The [investigation guide](docs/investigation.md) covers collection scope, database visibility, integrity checks, and cross-server correlation. The [development guide](docs/development.md) covers builds, a synthetic Docker smoke test, and the GitHub release workflow.
+The [user guide](docs/user-guide.md) walks through a scan and its results. The [investigation guide](docs/investigation.md) covers deeper collection and review. The [development guide](docs/development.md) covers builds, isolated testing, and release workflows.

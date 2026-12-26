@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Install PiperRoot, run a guided Linux server scan, and understand your results from the same SSH terminal.">
+  <meta name="theme-color" content="#f5f7f3">
+  <title>PiperRoot | Linux server investigations</title>
+  <link rel="stylesheet" href="./site.css">
+  <script src="./site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#top" aria-label="PiperRoot home">
+        <span class="brand-mark" aria-hidden="true">›_</span>
+        PiperRoot
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="#install">Install</a>
+        <a href="#features">What it checks</a>
+        <a href="#results">Read results</a>
+      </nav>
+      <a class="repo-link" href="https://github.com/saiarlen/piperroot">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="wrap hero-inner">
+        <div class="hero-copy">
+          <p class="platform"><span aria-hidden="true"></span> Linux · x86-64 and ARM64</p>
+          <h1 id="hero-title">See what happened on your server.</h1>
+          <p class="lede">Run a guided scan for suspicious requests, files, and activity. Read the findings and see what was missed in the same SSH terminal.</p>
+          <div class="hero-actions">
+            <a class="button primary" href="#install">Install PiperRoot <span aria-hidden="true">↓</span></a>
+            <a class="button secondary" href="#results">How to read results</a>
+          </div>
+        </div>
+
+        <figure class="report-preview" aria-labelledby="preview-caption">
+          <div class="console">
+            <div class="console-bar">
+              <span class="console-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span>PiperRoot</span>
+              <span class="sample-label">Sample data</span>
+            </div>
+            <div class="preview-tabs" role="tablist" aria-label="Sample report views" hidden>
+              <button id="tab-sites" role="tab" aria-controls="panel-sites" aria-selected="true" type="button">Sites</button>
+              <button id="tab-requests" role="tab" aria-controls="panel-requests" aria-selected="false" tabindex="-1" type="button">Requests</button>
+              <button id="tab-coverage" role="tab" aria-controls="panel-coverage" aria-selected="false" tabindex="-1" type="button">Coverage</button>
+            </div>
+            <div class="preview-panel" id="panel-sites" data-tab-panel>
+              <p class="scan-status"><span aria-hidden="true">✓</span> Scan complete</p>
+              <p class="preview-meta">3 websites <span aria-hidden="true">·</span> 12 services and processes</p>
+              <ul class="preview-sites">
+                <li><strong>shop.example.test</strong><span class="tag review">Review needed</span></li>
+                <li><strong>portal.example.test</strong><span class="tag limited">Check incomplete</span></li>
+                <li><strong>status.example.test</strong><span class="tag quiet">No findings to review</span></li>
+              </ul>
+              <p class="preview-note">In PiperRoot, press <kbd>Enter</kbd> to open a site.</p>
+            </div>
+            <div class="preview-panel" id="panel-requests" data-tab-panel hidden>
+              <p class="scan-status">shop.example.test</p>
+              <p class="preview-meta">6 requests matched SQL injection patterns.</p>
+              <dl class="preview-outcomes">
+                <div><dt>Forbidden</dt><dd>4</dd></div>
+                <div><dt>Not found</dt><dd>2</dd></div>
+              </dl>
+              <p class="preview-note">Database impact remains unverified.</p>
+            </div>
+            <div class="preview-panel" id="panel-coverage" data-tab-panel hidden>
+              <p class="scan-status">portal.example.test</p>
+              <p class="preview-meta">Why checks were incomplete</p>
+              <ul class="preview-gaps">
+                <li>Configured request log was missing.</li>
+                <li>Database statements could not be linked to this site.</li>
+              </ul>
+              <p class="preview-note">Check which logs are available before drawing a conclusion.</p>
+            </div>
+          </div>
+          <figcaption id="preview-caption">An example report with synthetic data.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="band" id="install" aria-labelledby="install-title">
+      <div class="wrap section-grid">
+        <div class="section-intro">
+          <h2 id="install-title">Install and run</h2>
+          <p>Use an SSH terminal connected to your Linux server. You’ll need <code>curl</code> and access to <code>sudo</code>.</p>
+        </div>
+        <ol class="steps">
+          <li>
+            <h3>Paste the install command</h3>
+            <p>It selects the right binary, verifies its checksum, and opens PiperRoot.</p>
+            <div class="command">
+              <pre><code id="install-command">curl -fsSL https://github.com/saiarlen/<wbr>piperroot/releases/<wbr>latest/download/<wbr>install.sh | sudo sh</code></pre>
+              <button class="copy" type="button" data-copy="install-command" aria-label="Copy install command" hidden>Copy</button>
+            </div>
+            <p class="step-note">Run the same command to update. Your previous reports stay available. <a href="https://github.com/saiarlen/piperroot/releases/latest">View release assets</a></p>
+          </li>
+          <li>
+            <h3>Choose a scan</h3>
+            <p>Press <kbd>d</kbd> for <strong>Dry Scan</strong> to preview sites and available logs. Press <kbd>f</kbd> for <strong>Full Scan</strong> to check files and logs and save a report.</p>
+          </li>
+          <li>
+            <h3>Open your results</h3>
+            <p>When the scan finishes, choose a site with <kbd>↑</kbd> <kbd>↓</kbd> and press <kbd>Enter</kbd>. Use <kbd>i</kbd> for inventory and <kbd>r</kbd> for saved report paths.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="band feature-band" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <div class="feature-intro">
+          <h2 id="features-title">What Full Scan checks</h2>
+          <p>PiperRoot uses Nginx configuration to discover sites on servers including Hestia and CloudPanel.</p>
+        </div>
+        <div class="features">
+          <article>
+            <h3>Website files</h3>
+            <p>Looks for suspicious code and executable content in site files, including PHP, JavaScript, and uploads.</p>
+          </article>
+          <article>
+            <h3>Web and database logs</h3>
+            <p>Checks current and rotated web logs, including supported Apache logs, and available MySQL or MariaDB logs.</p>
+          </article>
+          <article>
+            <h3>Running services</h3>
+            <p>Shows discovered services and running processes alongside the activity PiperRoot can link to a site.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="band results-band" id="results" aria-labelledby="results-title">
+      <div class="wrap section-grid">
+        <div class="section-intro">
+          <h2 id="results-title">Read the results</h2>
+          <p>Start with the site report in your terminal. Press <kbd>r</kbd> to find the saved files when you need a closer look.</p>
+          <div class="file-list">
+            <h3>Saved reports</h3>
+            <dl>
+              <div><dt><code>site-report.txt</code></dt><dd>Plain-language website summary</dd></div>
+              <div><dt><code>all-findings.csv</code></dt><dd>Alerts with their source and record number</dd></div>
+              <div><dt><code>investigation-gaps.csv</code></dt><dd>Files, logs, and checks with limited coverage</dd></div>
+            </dl>
+          </div>
+        </div>
+        <div class="reading">
+          <article>
+            <h3>Start with coverage</h3>
+            <p>Look under <strong>Why checks were incomplete</strong> for missing logs, unreadable files, or database records that could not be linked. These gaps limit what the scan can establish.</p>
+          </article>
+          <article>
+            <h3>Check outcomes</h3>
+            <p>The SQL injection summary groups flagged requests by HTTP response. Look for supporting application or database records before concluding that a request affected data.</p>
+          </article>
+          <article>
+            <h3>Review important findings first</h3>
+            <p>Site details prioritize critical findings and findings supported by related evidence. Use the source and record number to check the original observation.</p>
+          </article>
+          <details>
+            <summary>How do I reopen a saved report?</summary>
+            <p>Use the exact run directory shown under <strong>Report files</strong>. With a standard installation, reports are under <code>/opt/piperroot/evidence/</code>.</p>
+            <div class="command">
+              <pre><code>sudo /opt/piperroot/piperroot open /absolute/path/to/run</code></pre>
+            </div>
+            <p>Keep the report folder private. It can contain sensitive server information.</p>
+          </details>
+          <details>
+            <summary>How do I run a new scan without the menu?</summary>
+            <p>Run the installed binary with <code>--non-interactive</code>. It prints progress as text and saves the Full Scan report.</p>
+            <div class="command">
+              <pre><code id="plain-command">sudo /opt/piperroot/piperroot --non-interactive</code></pre>
+              <button class="copy" type="button" data-copy="plain-command" aria-label="Copy non-interactive scan command" hidden>Copy</button>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+    <p class="sr-only" id="copy-status" role="status"></p>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true">›_</span>PiperRoot</a>
+      <a href="https://github.com/saiarlen/piperroot/blob/main/docs/user-guide.md">User guide</a>
+      <a href="https://github.com/saiarlen/piperroot/blob/main/docs/investigation.md">Investigation guide</a>
+      <a href="https://github.com/saiarlen/piperroot/releases">Releases</a>
+    </div>
+  </footer>
+</body>
+</html>
