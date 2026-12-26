@@ -1,5 +1,11 @@
 # PiperRoot
 
+[![Latest release](https://img.shields.io/github/v/release/saiarlen/piperroot?style=flat-square&color=427757)](https://github.com/saiarlen/piperroot/releases/latest)
+[![Linux AMD64 and ARM64 builds](https://img.shields.io/badge/Linux-AMD64%20%2F%20ARM64-4f6d62?style=flat-square)](https://github.com/saiarlen/piperroot/releases/latest)
+[![MIT license](https://img.shields.io/badge/License-MIT-587547?style=flat-square)](LICENSE)
+[![Contributions welcome](https://img.shields.io/badge/PRs-welcome-427757?style=flat-square)](CONTRIBUTING.md)
+[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub-a34f7d?style=flat-square&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/saiarlen)
+
 **Linux server forensics and threat hunting from one Go binary.** Investigate suspicious web requests, files, and activity through a guided SSH scan. Review findings and coverage in the same terminal.
 
 **[Project site and report demo](https://saiarlen.github.io/piperroot/)** · [Install](#install-or-update) · [Latest release](https://github.com/saiarlen/piperroot/releases/latest) · [User guide](docs/user-guide.md)
@@ -76,4 +82,8 @@ Start with log status and any coverage gaps in the site details. When present, t
 
 The [user guide](docs/user-guide.md) walks through a scan and its results. The [investigation guide](docs/investigation.md) covers deeper collection and review. The [development guide](docs/development.md) covers builds, isolated testing, and release workflows.
 
-If PiperRoot helps you investigate a server, [give the project a star](https://github.com/saiarlen/piperroot).
+## Contribute or support
+
+Bug reports, documentation updates, and pull requests are welcome. Start with the [contribution guide](CONTRIBUTING.md) for tips on sharing a useful synthetic example. If PiperRoot helps you investigate a server, you can [star the project](https://github.com/saiarlen/piperroot) or [sponsor its development](https://github.com/sponsors/saiarlen).
+
+PiperRoot's source is available under the [MIT License](LICENSE). Third-party dependencies retain their own licenses.
