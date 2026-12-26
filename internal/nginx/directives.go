@@ -12,7 +12,7 @@ func directives(data string) ([][]string, error) {
 	return parseDirectives(data, nil)
 }
 
-func parseDirectives(data string, blocks *[][][]string) ([][]string, error) {
+func parseDirectives(data string, f *fragment) ([][]string, error) {
 	blockDepth, count := 0, 0
 	invalid := errors.New("unsupported or malformed Nginx configuration")
 	if !utf8.ValidString(data) || strings.IndexByte(data, 0) >= 0 || len(data) > 1<<20 {
@@ -116,13 +116,13 @@ func parseDirectives(data string, blocks *[][][]string) ([][]string, error) {
 				if depth > 64 {
 					return nil, invalid
 				}
-				if blocks != nil && blockDepth == 0 && !ignored[depth-1] && (args[0] == "server" || args[0] == "upstream") {
+				if f != nil && blockDepth == 0 && !ignored[depth-1] && (args[0] == "server" || args[0] == "upstream") {
 					count++
 					if count > 4096 {
 						return nil, invalid
 					}
 					blockDepth = depth
-					*blocks = append(*blocks, [][]string{args})
+					f.blocks = append(f.blocks, [][]string{args})
 				}
 				// Tables such as map and geo contain data entries that can
 				// look like directives. Stream and mail have different logs.
@@ -133,17 +133,26 @@ func parseDirectives(data string, blocks *[][][]string) ([][]string, error) {
 					ignored[depth] = true
 				}
 			} else {
-				if blocks != nil && blockDepth != 0 && len(args) > 1 && (!ignored[depth] || blockDepth == depth) {
+				if f != nil && blockDepth != 0 && len(args) > 1 && (!ignored[depth] || blockDepth == depth) {
 					count++
 					if count > 4096 {
 						return nil, invalid
 					}
-					last := len(*blocks) - 1
-					(*blocks)[last] = append((*blocks)[last], args)
+					last := len(f.blocks) - 1
+					f.blocks[last] = append(f.blocks[last], args)
 				}
 				if ignored[depth] {
 					args = nil
 					continue
+				}
+				if f != nil && blockDepth == 0 && len(args) > 1 {
+					switch args[0] {
+					case "include", "server_name", "root", "access_log", "error_log", "fastcgi_pass", "proxy_pass", "uwsgi_pass", "grpc_pass":
+						if len(f.standalone) >= 1024 {
+							return nil, invalid
+						}
+						f.standalone = append(f.standalone, args)
+					}
 				}
 				switch args[0] {
 				case "log_format", "access_log", "error_log", "include":

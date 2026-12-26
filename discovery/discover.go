@@ -123,15 +123,15 @@ func (i *Inventory) SiteFor(e tl.Event) string {
 }
 
 // NginxSites uses the same vhost inventory rules during planning and analysis.
-func NginxSites(tree *nginx.Tree) []*Site {
+func NginxSites(tree *nginx.Tree) ([]*Site, []string) {
 	s := &scan{
 		Inventory: &Inventory{},
 		byName:    make(map[string]*Site),
 		upstreams: make(map[string][]string),
 	}
-	tree.Sites(s.virtualHost)
+	warnings := tree.Sites(s.virtualHost)
 	slices.SortFunc(s.Sites, func(a, b *Site) int { return strings.Compare(a.Name, b.Name) })
-	return s.Sites
+	return s.Sites, warnings
 }
 
 type project struct {

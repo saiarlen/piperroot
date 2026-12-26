@@ -51,6 +51,7 @@ type acquisition struct {
 	seen            map[string]bool
 	queue           []string
 	nginxTree       nginx.Tree
+	siteConfigBytes int64
 	discovered      bool
 	pace, nextBatch time.Time
 	home            *os.File
@@ -152,6 +153,10 @@ func Collect(ctx context.Context, o Options) (ev.Case, error) {
 	scope := Plan(o.Config, o.Live)
 	if o.Sites != nil {
 		scope = []string{"etc/nginx", "etc/os-release"}
+		if target, err := os.Readlink(filepath.Join(root, "etc/os-release")); err == nil &&
+			(target == "../usr/lib/os-release" || target == "/usr/lib/os-release") {
+			scope[1] = "usr/lib/os-release"
+		}
 	}
 	if o.Live {
 		if o.PrivateOutput != "" && (o.PrivateOutput != filepath.Dir(parent) || filepath.Base(out) != "raw" || o.PrivateOutput == "/") {
@@ -470,7 +475,16 @@ func (a *acquisition) visitPath(p string, fileOnly bool) error {
 	}
 	a.seen[p] = true
 	x := ev.Artifact{Path: p}
-	skip := func(s string) error { x.Issue = s; return a.record(x) }
+	siteConfig := a.Sites != nil && !a.discovered && nginx.IsConfig(p)
+	skip := func(s string) error {
+		x.Issue = s
+		if siteConfig {
+			if err := a.nginxTree.Capture(a.ctx, a.Output, x, a.Config); err != nil {
+				return err
+			}
+		}
+		return a.record(x)
+	}
 	failed := func(e error) error { x.SkipReason = unavailable(e); return skip(e.Error()) }
 	if !utf8.ValidString(p) {
 		x.Path = fmt.Sprintf("invalid-utf8-%x", p)
@@ -514,7 +528,20 @@ func (a *acquisition) visitPath(p string, fileOnly bool) error {
 		if e != nil {
 			return skip(e.Error())
 		}
-		if a.Live && len(a.Config.Paths) == 0 && !a.discovered {
+		if a.Sites != nil && nginx.IsConfig(p) {
+			if _, ok := nginx.ConfigLinkTarget(p, x.Link); ok {
+				current, err := a.root.Lstat(p)
+				if x.UID != 0 || err != nil || !os.SameFile(i, current) || ev.Meta(p, current).Change != x.Change {
+					x.Link = ""
+					return skip("untrusted or changed Nginx configuration link")
+				}
+				if err := a.nginxTree.Capture(a.ctx, a.Output, x, a.Config); err != nil {
+					return err
+				}
+				return a.record(x)
+			}
+		}
+		if !siteConfig && a.Live && len(a.Config.Paths) == 0 && !a.discovered {
 			if e = a.nginxTree.Capture(a.ctx, a.Output, x, a.Config); e != nil {
 				return e
 			}
@@ -557,11 +584,19 @@ func (a *acquisition) visitPath(p string, fileOnly bool) error {
 	if !i.Mode().IsRegular() {
 		return skip("special file excluded")
 	}
+	strict := a.discovered || a.Config.ExactFiles || siteConfig
 	if a.discovered && !singleLink(i) {
 		return skip("multiple hard links on discovered log")
 	}
 	if a.Config.ExactFiles && !singleLink(i) {
 		return skip("multiple hard links rejected by ExactFiles")
+	}
+	if siteConfig && !singleLink(i) {
+		return skip("multiple hard links on Nginx configuration")
+	}
+	if siteConfig && (x.Size > nginx.MaxConfigFileBytes || x.Size > nginx.MaxConfigBytes-a.siteConfigBytes) {
+		x.SkipReason = "size limit"
+		return skip("Nginx configuration size limit")
 	}
 	if !a.Config.Metadata && (x.Size > a.Config.MaxFile || x.Size > a.Config.MaxTotal-a.data.Bytes) {
 		x.SkipReason = "size limit"
@@ -573,7 +608,7 @@ func (a *acquisition) visitPath(p string, fileOnly bool) error {
 	}
 	defer f.Close()
 	st, e := f.Stat()
-	if e != nil || !os.SameFile(i, st) || i.Size() != st.Size() || (a.Config.ExactFiles || a.discovered) && !singleLink(st) {
+	if e != nil || !os.SameFile(i, st) || i.Size() != st.Size() || strict && !singleLink(st) {
 		return skip("changed before acquisition")
 	}
 	platformMeta(f, &x)
@@ -584,9 +619,12 @@ func (a *acquisition) visitPath(p string, fileOnly bool) error {
 	if e = a.copy(&x, io.LimitReader(f, x.Size)); e != nil {
 		return e
 	}
+	if siteConfig {
+		a.siteConfigBytes += x.Collected
+	}
 	st, e = f.Stat()
 	post, pe := a.root.Lstat(p)
-	if e != nil || pe != nil || !os.SameFile(i, post) || (a.Config.ExactFiles || a.discovered) && (!singleLink(st) || !singleLink(post)) || st.Size() != x.Size || !x.Mod.Equal(st.ModTime()) || ev.Meta(p, st).Change != x.Change || x.Size != x.Collected {
+	if e != nil || pe != nil || !os.SameFile(i, post) || strict && (!singleLink(st) || !singleLink(post)) || st.Size() != x.Size || !x.Mod.Equal(st.ModTime()) || ev.Meta(p, st).Change != x.Change || x.Size != x.Collected {
 		x.Issue += " changed or incomplete during acquisition"
 	}
 	if a.Live && !a.discovered && a.Config.Mode != "targeted" && len(a.Config.Paths) == 0 {

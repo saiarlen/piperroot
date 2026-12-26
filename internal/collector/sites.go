@@ -12,6 +12,7 @@ import (
 
 	"piperroot/discovery"
 	ev "piperroot/internal/evidence"
+	"piperroot/internal/nginx"
 )
 
 type SiteScan struct {
@@ -32,9 +33,15 @@ func (a *acquisition) open(name string, directory bool) (*os.File, error) {
 }
 
 func webRoot(name string) bool {
+	if !fs.ValidPath(name) {
+		return false
+	}
 	parts := strings.Split(name, "/")
-	return fs.ValidPath(name) && (len(parts) >= 3 && parts[0] == "home" && parts[2] == "htdocs" ||
-		strings.HasPrefix(name, "var/www/"))
+	if len(parts) >= 3 && parts[0] == "home" {
+		return parts[2] == "htdocs" || (len(parts) >= 5 && parts[2] == "web" &&
+			(parts[4] == "public_html" || parts[4] == "public_shtml"))
+	}
+	return strings.HasPrefix(name, "var/www/")
 }
 
 func (a *acquisition) checkSiteFile(name string) FileCheck {
@@ -67,12 +74,14 @@ func (a *acquisition) checkSiteFile(name string) FileCheck {
 }
 
 func (a *acquisition) collectSites() error {
-	_, warnings := a.nginxTree.Resolve()
+	if err := a.captureSiteIncludes(); err != nil {
+		return err
+	}
+	sites, warnings := discovery.NginxSites(&a.nginxTree)
 	if len(warnings) > 0 {
 		a.data.Partial = true
 		a.data.Warnings = append(a.data.Warnings, warnings...)
 	}
-	sites := discovery.NginxSites(&a.nginxTree)
 	if len(sites) == 0 {
 		a.data.Warnings = append(a.data.Warnings, "No configured Nginx sites could be identified.")
 		a.data.Partial = true
@@ -186,6 +195,83 @@ func (a *acquisition) collectSites() error {
 			}
 		}
 	}
+	return nil
+}
+
+// Only active links and includes can extend the acquisition beyond /etc/nginx.
+// The paths go through the same mount and no-symlink checks as other evidence.
+func (a *acquisition) captureSiteIncludes() error {
+	masksSeen := make(map[string]bool)
+	added := 0
+	for range 16 {
+		_, _ = a.nginxTree.Resolve()
+		targets, masks := a.nginxTree.Pending()
+		limited := false
+	masksLoop:
+		for _, mask := range masks {
+			if masksSeen[mask] {
+				continue
+			}
+			masksSeen[mask] = true
+			folder := path.Dir(mask)
+			if a.restricted(folder) != "" {
+				a.data.Partial = true
+				a.data.Warnings = append(a.data.Warnings, "Nginx include directory could not be read: "+folder)
+				continue
+			}
+			dir, err := a.open(folder, true)
+			if err != nil {
+				if !errors.Is(err, fs.ErrNotExist) {
+					a.data.Partial = true
+					a.data.Warnings = append(a.data.Warnings, "Nginx include directory could not be read: "+folder)
+				}
+				continue
+			}
+			names, err := dir.Readdirnames(nginx.MaxConfigFiles + 1)
+			dir.Close()
+			if len(names) > nginx.MaxConfigFiles || err != nil && !errors.Is(err, io.EOF) {
+				a.data.Partial = true
+				a.data.Warnings = append(a.data.Warnings, "Nginx include directory could not be enumerated within its limits: "+folder)
+				continue
+			}
+			slices.Sort(names)
+			for _, name := range names {
+				p := path.Join(folder, name)
+				if match, _ := nginx.MatchInclude(mask, p); match && nginx.IsHomeConfig(p) && !a.seen[p] && !slices.Contains(targets, p) {
+					if len(targets)+added >= nginx.MaxConfigFiles {
+						limited = true
+						break masksLoop
+					}
+					targets = append(targets, p)
+				}
+			}
+		}
+		start := added
+		for _, name := range targets {
+			if a.seen[name] {
+				continue
+			}
+			if added == nginx.MaxConfigFiles {
+				limited = true
+				break
+			}
+			a.data.Scope = append(a.data.Scope, name)
+			if err := a.visitPath(name, true); err != nil {
+				return err
+			}
+			added++
+		}
+		if limited {
+			a.data.Partial = true
+			a.data.Warnings = append(a.data.Warnings, "Nginx include file limit reached.")
+			return nil
+		}
+		if added == start {
+			return nil
+		}
+	}
+	a.data.Partial = true
+	a.data.Warnings = append(a.data.Warnings, "Nginx include depth limit reached.")
 	return nil
 }
 

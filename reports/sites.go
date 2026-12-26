@@ -15,6 +15,7 @@ import (
 	"piperroot/internal/analysis"
 	d "piperroot/internal/detection"
 	ev "piperroot/internal/evidence"
+	"piperroot/internal/nginx"
 	tl "piperroot/internal/timeline"
 )
 
@@ -74,7 +75,7 @@ func NewSiteReport(inv *discovery.Inventory, dry bool, checks map[string]string)
 		}
 	}
 	for _, site := range inv.Sites {
-		if !strings.HasPrefix(site.Config, "/etc/nginx/") {
+		if !nginx.IsConfig(strings.TrimPrefix(site.Config, "/")) {
 			continue
 		}
 		row := Website{Name: d.Safe(site.Name), Result: "Waiting", Database: "Database not linked", Files: "Files not checked"}
