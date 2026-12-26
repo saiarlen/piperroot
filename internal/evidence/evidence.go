@@ -77,12 +77,26 @@ func Space(dir string, reserve int64) error {
 
 // Open every component relative to a pinned directory. Never follow a link.
 func Open(dir, name string, folder bool) (*os.File, error) {
-	if !fs.ValidPath(name) {
-		return nil, fmt.Errorf("unsafe relative path %q", name)
-	}
 	fd, e := unix.Open(dir, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
 	if e != nil {
 		return nil, e
+	}
+	return openFrom(fd, name, folder)
+}
+
+// OpenBelow keeps a deliberately selected filesystem root pinned across reads.
+func OpenBelow(root *os.File, name string, folder bool) (*os.File, error) {
+	fd, e := unix.FcntlInt(root.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	if e != nil {
+		return nil, e
+	}
+	return openFrom(fd, name, folder)
+}
+
+func openFrom(fd int, name string, folder bool) (*os.File, error) {
+	if !fs.ValidPath(name) {
+		unix.Close(fd)
+		return nil, fmt.Errorf("unsafe relative path %q", name)
 	}
 	if name != "." {
 		parts := strings.Split(name, "/")

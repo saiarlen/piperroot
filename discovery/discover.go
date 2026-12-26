@@ -27,8 +27,8 @@ import (
 )
 
 type Site struct {
-	Name, Config                                            string
-	Aliases, Roots, Logs, Backends, Stacks, Databases, PIDs []string
+	Name, Config                                                        string
+	Aliases, Roots, Logs, AccessLogs, Backends, Stacks, Databases, PIDs []string
 }
 type Service struct {
 	Name, PID, Executable, Directory, Unit string
@@ -94,6 +94,8 @@ func claim(m map[string]string, key, site string) {
 
 var rotation = regexp.MustCompile(`(?:[.-]\d+(?:-\d\d-\d\d)?)?(?:\.gz)?$`)
 
+func LogBase(p string) string { return rotation.ReplaceAllString(p, "") }
+
 func (i *Inventory) SiteFor(e tl.Event) string {
 	if e.Source == "@live/proc.jsonl" {
 		pid := e.Fields["pid"]
@@ -106,7 +108,7 @@ func (i *Inventory) SiteFor(e tl.Event) string {
 	if name, ok := i.logs[src]; ok {
 		return name
 	}
-	if name, ok := i.logs[rotation.ReplaceAllString(src, "")]; ok {
+	if name, ok := i.logs[LogBase(src)]; ok {
 		return name
 	}
 	for dir := src; dir != "/"; dir = path.Dir(dir) {
@@ -118,6 +120,18 @@ func (i *Inventory) SiteFor(e tl.Event) string {
 		return i.databases[e.Fields["engine"]+"/"+e.Fields["database"]]
 	}
 	return ""
+}
+
+// NginxSites uses the same vhost inventory rules during planning and analysis.
+func NginxSites(tree *nginx.Tree) []*Site {
+	s := &scan{
+		Inventory: &Inventory{},
+		byName:    make(map[string]*Site),
+		upstreams: make(map[string][]string),
+	}
+	tree.Sites(s.virtualHost)
+	slices.SortFunc(s.Sites, func(a, b *Site) int { return strings.Compare(a.Name, b.Name) })
+	return s.Sites
 }
 
 type project struct {

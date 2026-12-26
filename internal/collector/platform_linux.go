@@ -2,6 +2,7 @@ package collector
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"golang.org/x/sys/unix"
 	"os"
@@ -24,3 +25,19 @@ func platformMeta(f *os.File, x *ev.Artifact) {
 	}
 }
 func (a *acquisition) snapshot() error { return a.observe("/proc") }
+
+func openSiteHome() (*os.File, error) {
+	f, err := ev.Open("/home", ".", true)
+	if err != nil {
+		return nil, err
+	}
+	var info unix.Statfs_t
+	if err := unix.Fstatfs(int(f.Fd()), &info); err == nil {
+		switch info.Type {
+		case unix.EXT4_SUPER_MAGIC, unix.XFS_SUPER_MAGIC, unix.BTRFS_SUPER_MAGIC, unix.TMPFS_MAGIC:
+			return f, nil
+		}
+	}
+	f.Close()
+	return nil, errors.New("unsupported /home filesystem")
+}

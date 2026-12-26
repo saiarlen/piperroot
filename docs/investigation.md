@@ -4,7 +4,9 @@
 
 ## Choose a scope
 
-The single-command scan starts in `full` mode. It reads a defined set of Linux paths plus process and socket observations. The selection covers common application, configuration, log and persistence locations. A separate mount, an unusual application path or rotated logs may require a staged copy. Use `./piperroot advanced plan --live --mode full` to inspect the initial path list.
+The terminal app starts with a choice between Dry Scan and Full Scan. Dry Scan previews Nginx sites and log availability. Full Scan checks configured site logs and site files, standard MySQL or MariaDB logs, and running processes. It can read selected site paths on a separate local `/home` filesystem. Unavailable or unsupported paths appear in the coverage report.
+
+For system-wide collection, use `./piperroot advanced plan --live --mode full` to inspect the paths and `advanced collect --live --mode full --output DIR` to collect them. That workflow includes system locations beyond the site scan.
 
 | Option | Effect |
 | --- | --- |

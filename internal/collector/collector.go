@@ -37,6 +37,7 @@ type Options struct {
 	Live                                 bool
 	Config                               configs.Config
 	Progress                             ev.Progress
+	Sites                                *SiteScan
 }
 type acquisition struct {
 	Options
@@ -52,6 +53,8 @@ type acquisition struct {
 	nginxTree       nginx.Tree
 	discovered      bool
 	pace, nextBatch time.Time
+	home            *os.File
+	stage           string
 }
 
 func Plan(c configs.Config, live bool) []string {
@@ -106,6 +109,9 @@ func Collect(ctx context.Context, o Options) (ev.Case, error) {
 	if o.Docker != "" && (!o.Live || o.Config.Metadata) {
 		return c, errors.New("--docker-socket requires live acquisition with content")
 	}
+	if o.Sites != nil && !o.Live {
+		return c, errors.New("site scan requires live Linux collection")
+	}
 	if o.Live {
 		if runtime.GOOS != "linux" {
 			return c, errors.New("live collection requires Linux")
@@ -143,11 +149,15 @@ func Collect(ctx context.Context, o Options) (ev.Case, error) {
 	if !o.Live && (out == root || strings.HasPrefix(out, root+"/")) {
 		return c, errors.New("output must be outside source tree")
 	}
+	scope := Plan(o.Config, o.Live)
+	if o.Sites != nil {
+		scope = []string{"etc/nginx", "etc/os-release"}
+	}
 	if o.Live {
 		if o.PrivateOutput != "" && (o.PrivateOutput != filepath.Dir(parent) || filepath.Base(out) != "raw" || o.PrivateOutput == "/") {
 			return c, errors.New("invalid private evidence directory")
 		}
-		for _, p := range Plan(o.Config, true) {
+		for _, p := range scope {
 			if o.PrivateOutput != "" && within(o.PrivateOutput, filepath.Join("/", p)) {
 				continue
 			}
@@ -195,7 +205,7 @@ func Collect(ctx context.Context, o Options) (ev.Case, error) {
 	if e != nil {
 		return c, e
 	}
-	c = ev.Case{Scope: Plan(o.Config, o.Live), Live: o.Live, StagedStorage: o.StagedStorage, ID: filepath.Base(out), CollectionID: rand.Text(), Root: root, Version: ev.Version, ExecutableSHA256: digest, Host: o.Host, Operator: o.Operator, Start: time.Now().UTC(), Config: o.Config}
+	c = ev.Case{Scope: scope, Live: o.Live, StagedStorage: o.StagedStorage, ID: filepath.Base(out), CollectionID: rand.Text(), Root: root, Version: ev.Version, ExecutableSHA256: digest, Host: o.Host, Operator: o.Operator, Start: time.Now().UTC(), Config: o.Config}
 	c.Warnings = []string{"Selected paths only. Acquisition is non-atomic. Access times may change. No memory acquisition. Services require a separate opt-in."}
 	if o.Live {
 		c.Warnings = append(c.Warnings, fmt.Sprintf("Live limits: %d seconds, %d entries/s in bounded batches, %d MiB/s content, %d bytes reserved", o.Config.LiveSeconds, o.Config.LiveEntriesPerSecond, o.Config.RateMiB, o.Config.Reserve))
@@ -206,10 +216,18 @@ func Collect(ctx context.Context, o Options) (ev.Case, error) {
 	if err := ctx.Err(); err != nil {
 		return c, err
 	}
-	a := &acquisition{Options: o, ctx: ctx, data: c, root: r, dev: ev.Meta(".", i).Device, mount: map[string]bool{}, seen: map[string]bool{}, queue: Plan(o.Config, o.Live)}
+	a := &acquisition{Options: o, ctx: ctx, data: c, root: r, dev: ev.Meta(".", i).Device, mount: map[string]bool{}, seen: map[string]bool{}, queue: scope, stage: "Acquire"}
 	if runtime.GOOS == "linux" {
 		if e = a.mounts(); e != nil {
 			return c, e
+		}
+	}
+	if o.Sites != nil && a.mount["/home"] {
+		if f, err := openSiteHome(); err == nil {
+			a.home = f
+			defer f.Close()
+		} else {
+			a.data.Warnings = append(a.data.Warnings, "The /home filesystem could not be selected safely. Site paths on it may be unavailable.")
 		}
 	}
 	if e = os.Mkdir(out, 0700); e != nil {
@@ -357,6 +375,9 @@ func (a *acquisition) run() error {
 			return e
 		}
 	}
+	if a.Sites != nil {
+		return a.collectSites()
+	}
 	if a.Live && len(a.Config.Paths) == 0 && a.Config.Mode != "targeted" {
 		byScope, warnings := a.nginxTree.Resolve()
 		formats := byScope[""]
@@ -397,7 +418,7 @@ func (a *acquisition) record(x ev.Artifact) error {
 		a.data.Bytes += x.Collected
 	}
 	if a.Progress != nil {
-		a.Progress("Acquire", int64(a.data.Files), int64(a.data.Entries), a.data.Bytes)
+		a.Progress(a.stage, int64(a.data.Files), int64(a.data.Entries), a.data.Bytes)
 	}
 	if a.data.Entries%128 == 0 {
 		if e := a.manifest.Sync(); e != nil {
@@ -420,6 +441,10 @@ func autoLog(p string) bool {
 }
 
 func (a *acquisition) visit(p string) error {
+	return a.visitPath(p, false)
+}
+
+func (a *acquisition) visitPath(p string, fileOnly bool) error {
 	if e := a.ctx.Err(); e != nil {
 		return e
 	}
@@ -467,7 +492,7 @@ func (a *acquisition) visit(p string) error {
 		return skip(reason)
 	}
 	if p != "." {
-		parent, e := ev.Open(a.Root, filepath.Dir(p), true)
+		parent, e := a.open(filepath.Dir(p), true)
 		if e != nil {
 			return failed(e)
 		}
@@ -478,8 +503,11 @@ func (a *acquisition) visit(p string) error {
 		return failed(e)
 	}
 	x = ev.Meta(p, i)
-	if x.Device != a.dev {
+	if x.Device != a.dev && !(a.home != nil && strings.HasPrefix(p, "home/")) {
 		return skip("device boundary")
+	}
+	if a.Sites != nil && within(p, "etc/nginx") && !i.IsDir() && !nginx.IsConfig(p) {
+		return nil
 	}
 	if x.Kind == "symlink" {
 		x.Link, e = a.root.Readlink(p)
@@ -494,13 +522,16 @@ func (a *acquisition) visit(p string) error {
 		return skip("symlink recorded without following")
 	}
 	if i.IsDir() {
+		if fileOnly {
+			return skip("configured log path is a directory")
+		}
 		if a.Config.ExactFiles {
 			return skip("directory rejected by ExactFiles")
 		}
 		if a.Live && strings.HasSuffix(p, ".log") && len(a.Config.Paths) == 0 {
 			return skip("log path is a directory")
 		}
-		d, e := ev.Open(a.Root, p, true)
+		d, e := a.open(p, true)
 		if e != nil {
 			return skip(e.Error())
 		}
@@ -536,7 +567,7 @@ func (a *acquisition) visit(p string) error {
 		x.SkipReason = "size limit"
 		return skip("file or acquisition size limit")
 	}
-	f, e := ev.Open(a.Root, p, false)
+	f, e := a.open(p, false)
 	if e != nil {
 		return failed(e)
 	}
@@ -631,7 +662,7 @@ func (a *acquisition) restricted(p string) string {
 		}
 	}
 	for t := filepath.Join(a.Root, p); t != a.Root && t != "/"; t = filepath.Dir(t) {
-		if a.mount[t] {
+		if a.mount[t] && !(a.home != nil && t == "/home") {
 			return "mount boundary"
 		}
 	}

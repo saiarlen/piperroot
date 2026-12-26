@@ -23,6 +23,8 @@ import (
 type Options struct {
 	Root, Output, Config, Host, Baseline, Timezone string
 	Progress                                       ev.Progress
+	Guided, Dry                                    bool
+	Sites                                          func(reports.SiteReport)
 }
 
 func destination(o Options) (string, error) {
@@ -106,6 +108,9 @@ func Run(ctx context.Context, o Options) (string, analysis.Summary, error) {
 		return "", result, err
 	}
 	live := o.Root == ""
+	if o.Dry && (!o.Guided || !live) {
+		return "", result, errors.New("dry scan is for automatic live site discovery")
+	}
 	if live && runtime.GOOS != "linux" {
 		return "", result, errors.New("select a staged --root or run on Linux")
 	}
@@ -117,7 +122,16 @@ func Run(ctx context.Context, o Options) (string, analysis.Summary, error) {
 			return "", result, err
 		}
 	}
-	parent, err := destination(o)
+	var parent string
+	var err error
+	if o.Dry {
+		parent, err = os.MkdirTemp("", "piperroot-preview-")
+		if err == nil {
+			defer os.RemoveAll(parent)
+		}
+	} else {
+		parent, err = destination(o)
+	}
 	if err != nil {
 		return "", result, err
 	}
@@ -137,9 +151,24 @@ func Run(ctx context.Context, o Options) (string, analysis.Summary, error) {
 	}
 	raw := filepath.Join(run, "raw")
 	o.Progress("Acquire", 0, 0, 0)
-	collected, err := collector.Collect(ctx, collector.Options{Root: o.Root, Live: live, Output: raw, Host: o.Host, Config: c, PrivateOutput: parent, Progress: o.Progress})
+	collect := collector.Options{Root: o.Root, Live: live, Output: raw, Host: o.Host, Config: c, PrivateOutput: parent, Progress: o.Progress}
+	checks := make(map[string]string)
+	if live && o.Guided {
+		collect.Sites = &collector.SiteScan{Dry: o.Dry, Preview: func(sites []*discovery.Site, files []collector.FileCheck) {
+			for _, f := range files {
+				checks[f.Path] = f.Status
+			}
+			if o.Sites != nil {
+				o.Sites(reports.NewSiteReport(&discovery.Inventory{Host: o.Host, Sites: sites}, o.Dry, checks))
+			}
+		}}
+	}
+	collected, err := collector.Collect(ctx, collect)
 	if err != nil {
 		if !collected.Partial || ctx.Err() != nil {
+			if o.Dry {
+				return "", result, err
+			}
 			return run, result, err
 		}
 		if _, seal := os.Stat(filepath.Join(raw, "case.json")); seal != nil {
@@ -153,7 +182,18 @@ func Run(ctx context.Context, o Options) (string, analysis.Summary, error) {
 	o.Progress("Discover", int64(collected.Files), 0, collected.Bytes)
 	inv, err := discovery.Discover(ctx, raw, collected)
 	if err != nil {
+		if o.Dry {
+			return "", result, err
+		}
 		return run, result, err
+	}
+	if collect.Sites != nil && o.Sites != nil {
+		report := reports.NewSiteReport(inv, o.Dry, checks)
+		report.Partial = collected.Partial
+		o.Sites(report)
+	}
+	if o.Dry {
+		return "", result, nil
 	}
 	o.Progress(fmt.Sprintf("Found %d apps, %d service and process records", len(inv.Sites), len(inv.Services)), 0, 0, 0)
 	correlating := false
@@ -180,6 +220,19 @@ func Run(ctx context.Context, o Options) (string, analysis.Summary, error) {
 		return run, result, err
 	}
 	defer db.Close()
+	if collect.Sites != nil {
+		report, err := reports.BuildSiteReport(ctx, db, result, inv, run)
+		if err != nil {
+			return run, result, err
+		}
+		if err := reports.ExportWithSites(ctx, run, db, result, inv, report); err != nil {
+			return run, result, err
+		}
+		if o.Sites != nil {
+			o.Sites(report)
+		}
+		return run, result, nil
+	}
 	if err = reports.Export(ctx, run, db, result, inv); err != nil {
 		return run, result, err
 	}

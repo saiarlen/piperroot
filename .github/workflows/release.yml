@@ -72,12 +72,21 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: release-source
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: linux-*
           merge-multiple: true
-      - name: Create checksums
-        run: sha256sum piperroot-amd64 piperroot-arm64 > SHA256SUMS
+      - name: Prepare the installer and checksums
+        run: |
+          set -euo pipefail
+          sed "s|https://github.com/saiarlen/piperroot/releases/latest/download|https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG|" \
+            release-source/install.sh > install.sh
+          sh -n install.sh
+          sha256sum piperroot-amd64 piperroot-arm64 install.sh > SHA256SUMS
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         id: provenance
         with:
@@ -85,6 +94,7 @@ jobs:
           subject-path: |
             piperroot-amd64
             piperroot-arm64
+            install.sh
             SHA256SUMS
       - name: Verify the signed binaries and checksums before release
         env:
@@ -94,7 +104,7 @@ jobs:
           set -euo pipefail
           test -s "$BUNDLE"
           sha256sum --check SHA256SUMS
-          for file in piperroot-amd64 piperroot-arm64 SHA256SUMS; do
+          for file in piperroot-amd64 piperroot-arm64 install.sh SHA256SUMS; do
             gh attestation verify "$file" --bundle "$BUNDLE" \
               --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" \
               --source-ref "$GITHUB_REF" --deny-self-hosted-runners \
@@ -105,4 +115,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            piperroot-amd64 piperroot-arm64 SHA256SUMS
+            piperroot-amd64 piperroot-arm64 install.sh SHA256SUMS

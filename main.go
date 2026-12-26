@@ -25,7 +25,7 @@ func command() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "piperroot", Version: ev.Version,
 		Short: "Investigate this Linux server and write private CSV reports",
-		Long:  "Run sudo ./piperroot for one full Linux investigation. Run from a private directory outside any served tree. Evidence is saved beside the executable by default. Use --root for a staged copy. Use advanced --help for individual forensic commands.",
+		Long:  "Run sudo ./piperroot to choose a site scan and view results in the terminal. Evidence is saved beside the executable by default. Use --root for a staged copy. Use advanced --help for individual forensic commands.",
 		Args:  cobra.NoArgs, SilenceErrors: true, SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("root") && strings.TrimSpace(o.Root) == "" {
@@ -35,6 +35,14 @@ func command() *cobra.Command {
 				return errors.New("--output needs a directory")
 			}
 			tty := !plain && term.IsTerminal(0) && term.IsTerminal(1) && term.IsTerminal(2) && os.Getenv("TERM") != "dumb"
+			o.Guided = o.Root == "" && o.Config == ""
+			if o.Guided && tty && !o.Dry {
+				return terminal.Guide(cmd.Context(), o)
+			}
+			var siteReport reports.SiteReport
+			if o.Guided {
+				o.Sites = func(report reports.SiteReport) { siteReport = report }
+			}
 			o.Progress = terminal.Progress(tty)
 			dir, summary, err := scanner.Run(cmd.Context(), o)
 			if tty {
@@ -46,11 +54,19 @@ func command() *cobra.Command {
 				}
 				return err
 			}
+			if o.Dry {
+				fmt.Println("Dry scan complete")
+				fmt.Print(siteReport.Text())
+				return nil
+			}
 			fmt.Printf("PiperRoot   %d findings   %d critical   %d high   %d unparsed   partial collection=%t\n", summary.Findings, summary.Levels["CRITICAL"], summary.Levels["HIGH"], summary.Unknown, summary.Case.Partial)
 			fmt.Println("Reports  " + d.Clean(dir))
 			fmt.Println("Check investigation-gaps.csv for missing or uncertain evidence.")
 			if tty {
 				return terminal.Review(cmd.Context(), dir)
+			}
+			if siteReport.Directory != "" {
+				fmt.Println("Website report  " + d.Clean(siteReport.Directory) + "/site-report.txt")
 			}
 			return nil
 		},
@@ -63,12 +79,21 @@ func command() *cobra.Command {
 	flags.StringVar(&o.Timezone, "timezone", "", "timezone for records without an offset (default UTC)")
 	flags.StringVar(&o.Baseline, "baseline", "", "trusted comparison tree or manifest")
 	flags.BoolVar(&plain, "non-interactive", false, "finish after writing reports")
+	flags.BoolVar(&o.Dry, "dry-run", false, "preview discovered sites and log availability")
 	cmd.CompletionOptions.DisableDefaultCmd = true
 	cmd.AddCommand(&cobra.Command{Use: "open RUN", Short: "Browse a saved investigation", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		if err := reports.Verify(cmd.Context(), args[0]); errors.Is(err, reports.ErrLegacy) {
+		hasSiteReport, err := reports.VerifyReports(cmd.Context(), args[0])
+		if errors.Is(err, reports.ErrLegacy) {
 			fmt.Fprintln(os.Stderr, err)
 		} else if err != nil {
 			return err
+		}
+		if hasSiteReport {
+			report, err := reports.LoadSiteReport(args[0])
+			if err != nil {
+				return err
+			}
+			return terminal.ReviewSites(cmd.Context(), report)
 		}
 		return terminal.Review(cmd.Context(), args[0])
 	}})

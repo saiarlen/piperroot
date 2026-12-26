@@ -79,6 +79,14 @@ var levels = []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFORMATIONAL"}
 type tally struct{ count, priority int }
 
 func Export(ctx context.Context, dir string, db *sql.DB, s analysis.Summary, inv *discovery.Inventory) (err error) {
+	return export(ctx, dir, db, s, inv, nil)
+}
+
+func ExportWithSites(ctx context.Context, dir string, db *sql.DB, s analysis.Summary, inv *discovery.Inventory, report SiteReport) error {
+	return export(ctx, dir, db, s, inv, &report)
+}
+
+func export(ctx context.Context, dir string, db *sql.DB, s analysis.Summary, inv *discovery.Inventory, report *SiteReport) (err error) {
 	b := bundle{dir: dir, tables: make(map[string]table), reserve: s.Settings.Reserve}
 	if err = errors.Join(b.write(ctx, db, s, inv), b.close(), ctx.Err()); err != nil {
 		return err
@@ -90,6 +98,26 @@ func Export(ctx context.Context, dir string, db *sql.DB, s analysis.Summary, inv
 			return errors.New("incomplete report set")
 		}
 		sums[name+".csv"] = fmt.Sprintf("%x", t.digest.Sum(nil))
+	}
+	if report != nil {
+		if err := ev.Save(filepath.Join(dir, "site-report.json"), report); err != nil {
+			return err
+		}
+		f, err := ev.New(filepath.Join(dir, "site-report.txt"))
+		if err != nil {
+			return err
+		}
+		_, err = f.WriteString(report.Text())
+		if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+			return err
+		}
+		for _, name := range []string{"site-report.json", "site-report.txt"} {
+			digest, err := ev.DigestContext(ctx, dir, name)
+			if err != nil {
+				return err
+			}
+			sums[name] = digest
+		}
 	}
 	return ev.Save(filepath.Join(dir, ".complete"), sums)
 }
@@ -238,6 +266,12 @@ var ErrLegacy = errors.New("legacy run has no report checksums, integrity is unv
 // Verify detects changes since export. The local checksum list does not
 // establish authenticity against someone who can replace the entire run.
 func Verify(ctx context.Context, dir string) error {
+	_, err := VerifyReports(ctx, dir)
+	return err
+}
+
+// VerifyReports reports whether the verified seal includes the guided report.
+func VerifyReports(ctx context.Context, dir string) (bool, error) {
 	var sums map[string]string
 	if err := ev.Load(dir, ".complete", &sums); err != nil {
 		if f, e := ev.Open(dir, ".complete", false); e == nil {
@@ -245,24 +279,31 @@ func Verify(ctx context.Context, dir string) error {
 			if st, e := f.Stat(); e == nil && st.Size() == 0 {
 				var c ev.Case
 				if ev.Load(dir, "raw/case.json", &c) == nil && (c.Version == "0.21.0-dev" || c.Version == "1.0.0-rc.1") {
-					return ErrLegacy
+					return false, ErrLegacy
 				}
 			}
 		}
-		return fmt.Errorf("missing or unreadable report checksums: %w", err)
+		return false, fmt.Errorf("missing or unreadable report checksums: %w", err)
 	}
-	if len(sums) != len(csvNames) {
-		return errors.New("incomplete report checksums")
-	}
+	names := make([]string, 0, len(csvNames)+2)
 	for _, base := range csvNames {
-		name := base + ".csv"
+		names = append(names, base+".csv")
+	}
+	hasSiteReport := sums["site-report.json"] != "" || sums["site-report.txt"] != ""
+	if hasSiteReport {
+		names = append(names, "site-report.json", "site-report.txt")
+	}
+	if len(sums) != len(names) {
+		return false, errors.New("incomplete report checksums")
+	}
+	for _, name := range names {
 		got, err := ev.DigestContext(ctx, dir, name)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if sums[name] != got {
-			return fmt.Errorf("report checksum mismatch for %s", name)
+			return false, fmt.Errorf("report checksum mismatch for %s", name)
 		}
 	}
-	return nil
+	return hasSiteReport, nil
 }

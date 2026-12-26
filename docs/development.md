@@ -59,7 +59,7 @@ The regression suite and its synthetic fixtures are kept in the local workspace.
 
 1. In GitHub, open **Releases → Draft a new release**. Choose the target commit or branch containing the workflow. Select or create the tag in the same form, for example `v1.0.0`. No local tag command is needed.
 2. Write the release notes and click **Publish release** when ready. Publishing a release or pre-release starts the workflow. Saving a draft, pushing code or pushing a tag alone leaves it idle.
-3. Follow **Build PiperRoot release assets** in Actions. The release page is visible while the jobs run. After both architectures pass their checks, the workflow generates and verifies attestations, then attaches `piperroot-amd64`, `piperroot-arm64` and `SHA256SUMS` to that release. It preserves your title and notes.
+3. Follow **Build PiperRoot release assets** in Actions. After both architectures pass their checks, the workflow verifies attestations and attaches `piperroot-amd64`, `piperroot-arm64`, `install.sh`, and `SHA256SUMS` to the release. The installer is pinned to the published tag.
 
 The release tag supplies the binary version. A tag of `v1.0.0` produces `1.0.0`. If a job fails, check the Actions log and the assets already present before retrying. The workflow does not overwrite existing files.
 

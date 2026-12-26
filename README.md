@@ -4,7 +4,19 @@ PiperRoot investigates a Linux server from one Go binary. It inventories service
 
 It works with or without a hosting panel. For example, on an Ubuntu host serving PHP and Python sites, PiperRoot can use Nginx virtual hosts, application files and listening processes to separate the sites. A shared log or listener may remain unattributed.
 
-## Choose the binary
+## Start a site scan
+
+For a release that includes the installer, run this in your Linux SSH terminal.
+
+```sh
+curl -fsSL https://github.com/saiarlen/piperroot/releases/latest/download/install.sh | sudo sh
+```
+
+Choose **Dry Scan** to see which Nginx sites and logs are available. Choose **Full Scan** to check their site files, current and rotated logs, and available MySQL or MariaDB logs. The results open in the same terminal. Select a site and press **Enter** for details, **i** for inventory, or **r** for saved report paths.
+
+The plain-language report is saved automatically as `site-report.txt`. Its location appears on the results screen. Database access in this flow comes from local logs and discovered configuration hints. Check the database coverage for each site before drawing conclusions from a missing finding.
+
+## Choose the binary manually
 
 Run `uname -m` on the target host.
 
@@ -13,9 +25,9 @@ Run `uname -m` on the target host.
 | `x86_64` | `piperroot-amd64` |
 | `aarch64` or `arm64` | `piperroot-arm64` |
 
-The binaries are statically linked. Go is required only to [build from source](docs/development.md). This checkout contains no published download URL. Local release builds and checksums belong in `dist/` and stay out of Git.
+The binaries are statically linked. Go is required only to [build from source](docs/development.md). Local release builds and checksums belong in `dist/` and stay out of Git.
 
-## Investigate a server
+## Preview the advanced server-wide scope
 
 Use a private directory outside any website or shared folder. Verify the selected binary against a trusted checksum before running it with elevated privileges. Save it as `piperroot` and make it executable.
 
@@ -26,7 +38,7 @@ chmod 700 ./piperroot
 sudo ./piperroot
 ```
 
-The plan lists the selected paths and configured limits. The scan collects evidence, discovers applications, analyzes the copy and writes reports. In an interactive terminal it then opens the report browser. Use `--non-interactive` to exit after writing the reports.
+The advanced plan lists the server-wide paths and configured limits. The default interactive command opens the site scan chooser. Use `advanced collect --live --mode full --output DIR` for a server-wide evidence case or `--non-interactive` to run the guided Full Scan without its terminal interface.
 
 **Keep the entire evidence folder private.** Raw files may contain credentials, personal data and application secrets. Live reads can change access times. PiperRoot does not quarantine files, stop services or repair the host.
 

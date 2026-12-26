@@ -71,6 +71,9 @@ func (s *scan) virtualHost(p string, block [][]string) {
 		case "access_log", "error_log":
 			if literal(arg) {
 				add(&a.Logs, arg)
+				if v[0] == "access_log" {
+					add(&a.AccessLogs, arg)
+				}
 			} else if arg != "off" {
 				s.warn("Unresolved log path in " + p)
 			}
