@@ -6,19 +6,25 @@ The guided scan discovers sites from Nginx virtual hosts, with or without a host
 
 ## Install or update
 
-When `install.sh` appears in the [latest release assets](https://github.com/saiarlen/piperroot/releases/latest), run this in your Linux SSH terminal.
+When `install.sh` appears in the [latest release assets](https://github.com/saiarlen/piperroot/releases/latest), paste the whole block into your Linux SSH terminal.
 
 ```sh
-curl -fsSL https://github.com/saiarlen/piperroot/releases/latest/download/install.sh | sudo sh
+(
+  piperroot_installer=$(mktemp) || exit 1
+  trap 'rm -f -- "$piperroot_installer"' EXIT
+  curl -fsSL --proto '=https' -o "$piperroot_installer" \
+    https://github.com/saiarlen/piperroot/releases/latest/download/install.sh &&
+    sudo sh "$piperroot_installer"
+)
 ```
 
-The installer selects the Linux binary for your architecture, checks it against the release's `SHA256SUMS`, and installs it at `/opt/piperroot/piperroot`. It opens the scan menu in an interactive terminal. Run the same installer to update an existing installation. Earlier reports stay in their own run directories.
+The block downloads the installer before running it. The installer selects the Linux binary for your architecture, checks it against the release's `SHA256SUMS`, and installs it at `/opt/piperroot/piperroot`. It opens the scan menu in an interactive terminal. Run the same block to update. Earlier reports stay in their own run directories.
 
 ## Run a scan
 
 To open the scan menu again, run `sudo /opt/piperroot/piperroot`. Press **d** for **Dry Scan** to preview sites and log availability. Press **f** for **Full Scan** to check site files, current and rotated web logs, available MySQL or MariaDB logs, and running processes. Full Scan also starts with **f** from the Dry Scan results.
 
-The Full Scan report opens in the same terminal. Use **↑/↓** to select a site and **Enter** to see request outcomes, coverage gaps, and findings. Press **i** for inventory, **r** for saved report paths, or **q** to exit. `--non-interactive` runs the Full Scan with text progress and saves the same reports.
+The Full Scan report opens in the same terminal. Use **↑/↓** to select a site and **Enter** for request outcomes, coverage gaps, and findings. Press **Esc** to return to the site list, then **i** for inventory or **r** for saved report paths. Press **q** to exit. `--non-interactive` runs the Full Scan with text progress and saves the same reports.
 
 The guided Full Scan saves findings, related activity, inventory, and coverage. It removes temporary working files after reporting. Use [advanced collection](docs/investigation.md#choose-a-scope) when you need a raw evidence case.
 
@@ -47,9 +53,9 @@ Use `advanced collect --live --mode full --output DIR` for a server-wide evidenc
 
 ## Read the results
 
-Full Scan saves `site-report.txt` and the CSVs under `/opt/piperroot/evidence/<run>/` for the standard installation. Use `--output` to choose a different private directory for runs. To reopen a report, run `sudo /opt/piperroot/piperroot open /absolute/path/to/run` with the directory shown in the scan results.
+Full Scan saves `site-report.txt` and the CSVs under `/opt/piperroot/evidence/<run>/` for the standard installation. Use `--output` to choose a different private directory for runs. To reopen a report, run `sudo /opt/piperroot/piperroot open "/absolute/path/to/run"` with the folder containing `site-report.txt`.
 
-Start with **Why checks were incomplete** in the site details. The SQL injection summary counts distinct flagged requests in the collected logs and shows their HTTP responses. Database execution or impact requires supporting application or database evidence.
+Start with log status and any coverage gaps in the site details. When present, the SQL injection summary counts distinct flagged requests in the collected logs and shows their HTTP responses. Database execution or impact requires supporting application or database evidence.
 
 | Question | Reports |
 | --- | --- |

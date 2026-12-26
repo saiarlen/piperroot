@@ -4,15 +4,21 @@
 
 Open an SSH terminal on your Linux server. PiperRoot supports x86-64 and ARM64. You need `curl` and access to `sudo`.
 
-Run the installer when `install.sh` is available on the [latest release](https://github.com/saiarlen/piperroot/releases/latest).
+When `install.sh` is available on the [latest release](https://github.com/saiarlen/piperroot/releases/latest), paste the whole block into your SSH terminal.
 
 ```sh
-curl -fsSL https://github.com/saiarlen/piperroot/releases/latest/download/install.sh | sudo sh
+(
+  piperroot_installer=$(mktemp) || exit 1
+  trap 'rm -f -- "$piperroot_installer"' EXIT
+  curl -fsSL --proto '=https' -o "$piperroot_installer" \
+    https://github.com/saiarlen/piperroot/releases/latest/download/install.sh &&
+    sudo sh "$piperroot_installer"
+)
 ```
 
-The installer chooses your binary, checks its checksum, and opens the scan menu. Run the same command to update PiperRoot. Your previous reports stay in their own folders.
+The block downloads the installer before running it. The installer chooses your binary and checks its checksum. Run the same block to update PiperRoot. Your previous reports stay in their own folders.
 
-Use the installed binary to start PiperRoot again.
+In an interactive SSH terminal, the installer opens the scan menu. If you see an installation message or want to start PiperRoot again, run the installed binary.
 
 ```sh
 sudo /opt/piperroot/piperroot
@@ -31,15 +37,15 @@ PiperRoot detects sites through Nginx configuration, including on Hestia and Clo
 
 When Full Scan finishes, select a website with **↑/↓** and press **Enter**.
 
-1. **Check coverage.** Open **Why checks were incomplete** to see whether a file, log, or database record was unavailable.
-2. **Read request outcomes.** If requests match SQL injection patterns, the report shows how those recorded requests were answered. Check application or database records for evidence that a request changed or read data.
+1. **Check coverage.** Read the log status in site details. When **Why checks were incomplete** appears, it explains coverage gaps. You can also read `investigation-gaps.csv` from any Full Scan.
+2. **Read request outcomes.** When present, the SQL injection summary shows how the server responded to flagged requests. Earlier versions list alerts in `suspicious-queries.csv`. Check application or database records for evidence that a request affected data.
 3. **Review findings.** Start with critical findings and those with related evidence. Use the source and record number to locate the original observation.
 
-Press **Esc** to go back, **i** for inventory, **r** for report files, or **q** to exit.
+Press **Esc** to return to the site list. From there, press **i** for inventory or **r** for report files. Press **q** to exit.
 
 ## Find or reopen the files
 
-The standard install saves Full Scan reports under `/opt/piperroot/evidence/<run>/`. Press **r** in the report to see the exact path.
+The standard install saves Full Scan reports under `/opt/piperroot/evidence/<run>/`. Press **r** from the site list to see the saved file paths.
 
 | File | What it shows |
 | --- | --- |
@@ -47,10 +53,10 @@ The standard install saves Full Scan reports under `/opt/piperroot/evidence/<run
 | `all-findings.csv` | Alerts, source paths, and record numbers |
 | `investigation-gaps.csv` | Collection and parsing limits |
 
-Replace `/absolute/path/to/run` with the directory shown in your results.
+Find the path ending in `site-report.txt`. Remove `/site-report.txt` and replace `/absolute/path/to/run` with the remaining folder.
 
 ```sh
-sudo /opt/piperroot/piperroot open /absolute/path/to/run
+sudo /opt/piperroot/piperroot open "/absolute/path/to/run"
 ```
 
 Keep the report folder private. If you need to retain the original evidence files for deeper analysis, see the [investigation guide](investigation.md#choose-a-scope).

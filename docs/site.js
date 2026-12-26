@@ -2,28 +2,37 @@ const copyStatus = document.querySelector('#copy-status');
 
 for (const button of document.querySelectorAll('[data-copy]')) {
   const command = document.getElementById(button.dataset.copy);
+  const help = document.getElementById(button.dataset.copy + '-help');
   const originalLabel = button.textContent;
+  const accessibleLabel = button.getAttribute('aria-label');
   let reset;
   button.hidden = false;
 
   button.addEventListener('click', async () => {
     clearTimeout(reset);
+    button.textContent = originalLabel;
+    button.setAttribute('aria-label', accessibleLabel);
+    help.hidden = true;
     try {
       await navigator.clipboard.writeText(command.textContent.trim());
       button.textContent = 'Copied';
+      button.setAttribute('aria-label', 'Copied. ' + accessibleLabel);
       copyStatus.textContent = 'Command copied to the clipboard.';
+      reset = setTimeout(() => {
+        button.textContent = originalLabel;
+        button.setAttribute('aria-label', accessibleLabel);
+      }, 2200);
     } catch {
       const selection = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(command);
-      selection.removeAllRanges();
-      selection.addRange(range);
-      button.textContent = 'Selected';
-      copyStatus.textContent = 'Command selected. Use your usual copy shortcut.';
+      if (selection) {
+        const range = document.createRange();
+        range.selectNodeContents(command);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      help.hidden = false;
+      copyStatus.textContent = help.textContent;
     }
-    reset = setTimeout(() => {
-      button.textContent = originalLabel;
-    }, 2200);
   });
 }
 

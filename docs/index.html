@@ -26,7 +26,7 @@
     </div>
   </header>
 
-  <main id="main">
+  <main id="main" tabindex="-1">
     <section class="hero" id="top" aria-labelledby="hero-title">
       <div class="wrap hero-inner">
         <div class="hero-copy">
@@ -94,12 +94,19 @@
         <ol class="steps">
           <li>
             <h3>Paste the install command</h3>
-            <p>It selects the right binary, verifies its checksum, and opens PiperRoot.</p>
+            <p>Paste the whole block into your SSH terminal. It downloads the installer first, then starts PiperRoot after checking the binary against the release checksum.</p>
             <div class="command">
-              <pre><code id="install-command">curl -fsSL https://github.com/saiarlen/<wbr>piperroot/releases/<wbr>latest/download/<wbr>install.sh | sudo sh</code></pre>
+              <pre><code id="install-command">(
+  piperroot_installer=$(mktemp) || exit 1
+  trap 'rm -f -- "$piperroot_installer"' EXIT
+  curl -fsSL --proto '=https' -o "$piperroot_installer" \
+    https://github.com/saiarlen/<wbr>piperroot/releases/<wbr>latest/download/<wbr>install.sh &amp;&amp;
+    sudo sh "$piperroot_installer"
+)</code></pre>
               <button class="copy" type="button" data-copy="install-command" aria-label="Copy install command" hidden>Copy</button>
             </div>
-            <p class="step-note">Run the same command to update. Your previous reports stay available. <a href="https://github.com/saiarlen/piperroot/releases/latest">View release assets</a></p>
+            <p class="copy-help" id="install-command-help" hidden>Select the command and use your device’s Copy action.</p>
+            <p class="step-note">If the menu stays closed, run <code>sudo /opt/piperroot/piperroot</code>. Use the same install block to update. <a href="https://github.com/saiarlen/piperroot/releases/latest">View release assets</a></p>
           </li>
           <li>
             <h3>Choose a scan</h3>
@@ -107,7 +114,7 @@
           </li>
           <li>
             <h3>Open your results</h3>
-            <p>When the scan finishes, choose a site with <kbd>↑</kbd> <kbd>↓</kbd> and press <kbd>Enter</kbd>. Use <kbd>i</kbd> for inventory and <kbd>r</kbd> for saved report paths.</p>
+            <p>When the scan finishes, choose a site with <kbd>↑</kbd> <kbd>↓</kbd> and press <kbd>Enter</kbd>. Press <kbd>Esc</kbd> to return to the site list, then <kbd>i</kbd> for inventory or <kbd>r</kbd> for saved report paths.</p>
           </li>
         </ol>
       </div>
@@ -140,7 +147,7 @@
       <div class="wrap section-grid">
         <div class="section-intro">
           <h2 id="results-title">Read the results</h2>
-          <p>Start with the site report in your terminal. Press <kbd>r</kbd> to find the saved files when you need a closer look.</p>
+          <p>Start with the site report in your terminal. From the site list, press <kbd>r</kbd> to find the saved files.</p>
           <div class="file-list">
             <h3>Saved reports</h3>
             <dl>
@@ -153,11 +160,11 @@
         <div class="reading">
           <article>
             <h3>Start with coverage</h3>
-            <p>Look under <strong>Why checks were incomplete</strong> for missing logs, unreadable files, or database records that could not be linked. These gaps limit what the scan can establish.</p>
+            <p>Check the log status in site details. When <strong>Why checks were incomplete</strong> appears, it lists coverage gaps. For any saved Full Scan, <code>investigation-gaps.csv</code> has more detail.</p>
           </article>
           <article>
             <h3>Check outcomes</h3>
-            <p>The SQL injection summary groups flagged requests by HTTP response. Look for supporting application or database records before concluding that a request affected data.</p>
+            <p>When present, the SQL injection summary groups flagged requests by HTTP response. Earlier versions list the alerts in <code>suspicious-queries.csv</code>. Look for application or database evidence before concluding that a request affected data.</p>
           </article>
           <article>
             <h3>Review important findings first</h3>
@@ -165,11 +172,11 @@
           </article>
           <details>
             <summary>How do I reopen a saved report?</summary>
-            <p>Use the exact run directory shown under <strong>Report files</strong>. With a standard installation, reports are under <code>/opt/piperroot/evidence/</code>.</p>
+            <p>From the site list, press <kbd>r</kbd> and find the path ending in <code>site-report.txt</code>. Remove <code>/site-report.txt</code> and pass the remaining folder to <code>open</code>.</p>
             <div class="command">
-              <pre><code>sudo /opt/piperroot/piperroot open /absolute/path/to/run</code></pre>
+              <pre><code>sudo /opt/piperroot/piperroot open "/absolute/path/to/run"</code></pre>
             </div>
-            <p>Keep the report folder private. It can contain sensitive server information.</p>
+            <p>The standard install stores runs under <code>/opt/piperroot/evidence/</code>. Keep the report folder private.</p>
           </details>
           <details>
             <summary>How do I run a new scan without the menu?</summary>
@@ -178,6 +185,7 @@
               <pre><code id="plain-command">sudo /opt/piperroot/piperroot --non-interactive</code></pre>
               <button class="copy" type="button" data-copy="plain-command" aria-label="Copy non-interactive scan command" hidden>Copy</button>
             </div>
+            <p class="copy-help" id="plain-command-help" hidden>Select the command and use your device’s Copy action.</p>
           </details>
         </div>
       </div>

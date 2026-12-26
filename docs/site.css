@@ -471,6 +471,12 @@ h1 {
 
 .copy:focus-visible { outline-color: var(--lime); }
 
+.copy-help {
+  margin: .45rem 0 0;
+  color: var(--muted);
+  font-size: .86rem;
+}
+
 .steps .step-note {
   font-size: .86rem;
   margin-top: .62rem;
@@ -615,7 +621,7 @@ kbd {
   .features p { max-width: 55ch; }
 }
 
-@media (max-width: 520px) {
+@media (max-width: 600px) {
   html { scroll-padding-top: 1rem; }
   .wrap { width: calc(100% - 2rem); }
   .site-header { position: relative; }
@@ -628,7 +634,7 @@ kbd {
   nav {
     grid-column: 1 / -1;
     grid-row: 2;
-    gap: .4rem 1.3rem;
+    gap: .1rem 1.15rem;
     flex-wrap: wrap;
   }
 
@@ -639,10 +645,26 @@ kbd {
   .preview-sites li { padding-inline: .25rem; }
   .preview-sites strong { font-size: .73rem; }
   .tag { font-size: .63rem; padding-inline: .24rem; }
-  .command { padding: .63rem; gap: .42rem; }
+  .command {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    padding: .63rem;
+    gap: .42rem;
+  }
+  .command .copy { align-self: flex-end; }
   .steps > li { padding-left: 2.45rem; }
   .steps > li::before { width: 1.72rem; height: 1.72rem; line-height: 1.72rem; }
   .footer-inner .brand { flex-basis: 100%; }
+}
+
+@media (pointer: coarse) {
+  nav a, .repo-link, .preview-tabs button, .copy, .reading summary {
+    min-height: 2.75rem;
+  }
+
+  nav a, .repo-link, .reading summary {
+    align-content: center;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
