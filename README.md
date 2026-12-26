@@ -1,8 +1,16 @@
 # PiperRoot
 
-PiperRoot investigates a Linux server from one Go binary. It inventories sites and services, scans selected files and logs, and shows what it found in the terminal. Each Full Scan saves a plain-language site report and 15 CSVs for further review.
+**Linux server forensics and threat hunting from one Go binary.** Investigate suspicious web requests, files, and activity through a guided SSH scan. Review findings and coverage in the same terminal.
 
-The guided scan discovers sites from Nginx virtual hosts, with or without a hosting panel. It can check Apache logs referenced by those sites and available MySQL or MariaDB logs. A shared log or listener may remain unattributed.
+**[Project site and report demo](https://saiarlen.github.io/piperroot/)** · [Install](#install-or-update) · [Latest release](https://github.com/saiarlen/piperroot/releases/latest) · [User guide](docs/user-guide.md)
+
+[![PiperRoot’s sample terminal report showing three example sites, findings, and coverage status](.github/images/piperroot-report.png)](https://saiarlen.github.io/piperroot/#results)
+
+## What PiperRoot does
+
+- **Discover sites and services.** Use Nginx virtual hosts to find sites, including on Hestia and CloudPanel.
+- **Check files and logs.** Look for suspicious PHP, JavaScript, and uploads. Read current and rotated web logs, including supported Apache logs, and available MySQL or MariaDB logs.
+- **See what the scan found.** Review findings, flagged requests, and incomplete checks by site. A Full Scan saves a plain-language site report and 15 CSVs for follow-up.
 
 ## Install or update
 
@@ -67,3 +75,5 @@ Start with log status and any coverage gaps in the site details. When present, t
 | Which files or persistence mechanisms need inspection? | `malware.csv`, `file-changes.csv`, `persistence.csv` |
 
 The [user guide](docs/user-guide.md) walks through a scan and its results. The [investigation guide](docs/investigation.md) covers deeper collection and review. The [development guide](docs/development.md) covers builds, isolated testing, and release workflows.
+
+If PiperRoot helps you investigate a server, [give the project a star](https://github.com/saiarlen/piperroot).
