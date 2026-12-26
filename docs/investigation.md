@@ -17,7 +17,7 @@ For system-wide collection, use `./piperroot advanced plan --live --mode full` t
 | `--baseline PATH` | Compare against an independent trusted tree, case or checksum manifest. |
 | `--config FILE` | Override settings with a JSON file. Unknown keys cause an error. |
 
-The [embedded defaults](../configs/default.json) allow 30 minutes for live collection, 500,000 entries, 512 MiB per source and 4 GiB of acquired content. The disk reserve is 1 GiB for evidence collection and 128 MiB for guided scans. A guided Full Scan uses a temporary index and checks one source at a time. A source that exceeds the available working space appears in the coverage report. The live scanner can reduce parallelism and read rates under load.
+The [embedded defaults](../configs/default.json) allow 30 minutes for live collection, 500,000 entries, 512 MiB per source and 4 GiB of acquired content. The disk reserve is 1 GiB for evidence collection and 128 MiB for guided scans. A guided Full Scan checks one source at a time and caps its temporary index at 64 MiB or less, depending on available disk and memory. If the index reaches its limit, PiperRoot saves findings and metadata from completed batches and marks the report incomplete. Sources that exceed the available working space appear in the coverage report.
 
 Supplying `Paths` replaces the default path list. Use paths relative to the source root. `Exclude` applies to parent directories and archive members. Excluding a member from analysis does not remove its bytes from a captured archive.
 

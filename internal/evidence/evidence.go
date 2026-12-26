@@ -66,13 +66,24 @@ func Meta(p string, i fs.FileInfo) Artifact {
 	times(&a, s)
 	return a
 }
-func Space(dir string, reserve int64) error {
+
+var ErrSpaceReserve = errors.New("free space reserve reached")
+
+func FreeBytes(dir string) (int64, error) {
 	var s unix.Statfs_t
 	if e := unix.Statfs(dir, &s); e != nil {
-		return e
+		return 0, e
 	}
-	if uint64(s.Bavail)*uint64(s.Bsize) <= uint64(reserve) {
-		return errors.New("free space reserve reached")
+	return int64(s.Bavail) * int64(s.Bsize), nil
+}
+
+func Space(dir string, reserve int64) error {
+	free, err := FreeBytes(dir)
+	if err != nil {
+		return err
+	}
+	if free <= reserve {
+		return ErrSpaceReserve
 	}
 	return nil
 }

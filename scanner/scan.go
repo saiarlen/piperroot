@@ -230,7 +230,18 @@ func Run(ctx context.Context, o Options) (reportDir string, result analysis.Summ
 	}
 	opts := analysis.Options{Dir: raw, Run: "analysis", Config: c, Pin: pin, Baseline: o.Baseline, Progress: progress}
 	if reportOnly {
-		reader, err := collector.NewSiteReader(raw, c, collected.Start)
+		free, err := ev.FreeBytes(raw)
+		if err != nil {
+			return run, result, err
+		}
+		// Leave room for the source in progress, the report and the disk reserve.
+		opts.Config.MaxIndex = min(c.MaxIndex, 64<<20, int64(c.MemoryMiB)<<18, (free-c.Reserve)/4)
+		if opts.Config.MaxIndex < 1<<20 {
+			return run, result, ev.ErrSpaceReserve
+		}
+		readerConfig := c
+		readerConfig.Reserve += 2 * opts.Config.MaxIndex
+		reader, err := collector.NewSiteReader(raw, readerConfig, collected.Start)
 		if err != nil {
 			return run, result, err
 		}

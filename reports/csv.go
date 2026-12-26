@@ -248,6 +248,9 @@ func (b *bundle) write(ctx context.Context, db *sql.DB, s analysis.Summary, inv 
 	if s.Case.ReportOnly {
 		b.row("summary", "Storage", "Findings, related events and scan metadata")
 		b.row("summary", "Sources checked", number(s.Files))
+		b.row("summary", "Temporary index bytes", number(s.IndexBytes))
+		b.row("summary", "Temporary index limit bytes", number(s.Settings.MaxIndex))
+		b.row("summary", "Temporary index limit reached", strconv.FormatBool(s.IndexLimited))
 	} else {
 		b.row("summary", "Evidence files", strconv.Itoa(s.Case.Files))
 	}

@@ -7,7 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 	"net/netip"
 	"net/url"
 	"os"
@@ -50,6 +51,7 @@ type Summary struct {
 	BaselineSHA256                                                            string `json:",omitempty"`
 	AnalyzerVersion                                                           string
 	IndexBytes                                                                int64
+	IndexLimited                                                              bool `json:",omitempty"`
 	ArchiveMembers                                                            int
 	Engines                                                                   map[string]int
 	AuditMarkers                                                              map[string]int
@@ -134,7 +136,19 @@ func ReadPinned(ctx context.Context, dir, run, pin, analysisPin string) (*sql.DB
 		s.AnalysisPin = end
 	}
 	db, e := connect(filepath.Join(dir, run, DB), true)
+	if e == nil && s.Case.ReportOnly {
+		if _, e = db.ExecContext(ctx, "PRAGMA temp_store=MEMORY"); e != nil {
+			db.Close()
+			return nil, s, e
+		}
+	}
 	return db, s, e
+}
+
+func indexStorageLimit(err error) bool {
+	var sqliteErr *sqlite.Error
+	return errors.Is(err, ev.ErrSpaceReserve) ||
+		errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == sqlite3.SQLITE_FULL
 }
 
 // The prefix is outside the raw request ID alphabet.
@@ -246,44 +260,56 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 	}
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	go func() {
-		ticker := time.NewTicker(500 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if err := ev.Space(dir, o.Config.Reserve); err != nil {
-					stop(err)
+	if !c.ReportOnly {
+		go func() {
+			ticker := time.NewTicker(500 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
 					return
+				case <-ticker.C:
+					if err := ev.Space(dir, o.Config.Reserve); err != nil {
+						stop(err)
+						return
+					}
 				}
 			}
-		}
-	}()
+		}()
+	}
 	if _, e = db.ExecContext(ctx, schema); e != nil {
 		return s, e
 	}
-	tx, e := db.BeginTx(ctx, nil)
-	if e != nil {
+	if c.ReportOnly {
+		// The database is disposable, but rollback still needs to work for a batch.
+		if _, e = db.ExecContext(ctx, "PRAGMA journal_mode=MEMORY; PRAGMA temp_store=MEMORY;"); e != nil {
+			return s, e
+		}
+	}
+	var tx *sql.Tx
+	var insert, link, hit *sql.Stmt
+	begin := func() (err error) {
+		tx, err = db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if insert, err = tx.PrepareContext(ctx, "INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"); err != nil {
+			return err
+		}
+		if link, err = tx.PrepareContext(ctx, "INSERT INTO links VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"); err != nil {
+			return err
+		}
+		hit, err = tx.PrepareContext(ctx, "INSERT INTO findings VALUES(?,?,?,?,?,?,?)")
+		return err
+	}
+	defer func() {
+		if tx != nil {
+			tx.Rollback()
+		}
+	}()
+	if e = begin(); e != nil {
 		return s, e
 	}
-	defer tx.Rollback()
-	insert, e := tx.PrepareContext(ctx, "INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-	if e != nil {
-		return s, e
-	}
-	defer insert.Close()
-	link, e := tx.PrepareContext(ctx, "INSERT INTO links VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
-	if e != nil {
-		return s, e
-	}
-	defer link.Close()
-	hit, e := tx.PrepareContext(ctx, "INSERT INTO findings VALUES(?,?,?,?,?,?,?)")
-	if e != nil {
-		return s, e
-	}
-	defer hit.Close()
 	add := func(id int64, r d.Rule, related ...int64) error {
 		s.Findings++
 		s.Levels[r.Severity]++
@@ -430,6 +456,20 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 	issues := map[string]int{}
 	nginxSources := nginxInventory(o.formats.Formats)
 	coverage := func(cv *Coverage) error {
+		if cv.Member == 0 && pending[cv.Path] {
+			cv.Requested = true
+			if cv.Collected == 0 && cv.Issue == "" {
+				cv.warn("no source content available")
+			}
+		}
+		raw, err := json.Marshal(cv)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO coverage VALUES(?,?,?,?)", cv.Path, cv.Module, cv.Issue, string(raw))
+		return err
+	}
+	countCoverage := func(cv *Coverage) {
 		if cv.Member == 0 && cv.Collected > 0 {
 			nginxSources.observe(cv.Path, o.Config.SourceScopes[cv.Path])
 		}
@@ -445,27 +485,28 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 			issues[cv.Module]++
 			s.Issues++
 		}
-		raw, err := json.Marshal(cv)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO coverage VALUES(?,?,?,?)", cv.Path, cv.Module, cv.Issue, string(raw))
-		return err
 	}
 	s.SQLRecordsByEngine = map[string]int{}
 	historical := false
-	for v := range out {
-		if e != nil {
-			continue
-		}
+	write := func(v result) error {
 		switch {
 		case v.artifact != nil:
-			a := v.artifact
-			if a.Deferred && a.Issue != "" {
+			raw, _ := json.Marshal(v.artifact)
+			_, err := tx.ExecContext(ctx, "INSERT INTO inventory VALUES(?,?)", v.artifact.Path, string(raw))
+			return err
+		case v.cov != nil:
+			return coverage(v.cov)
+		case v.event != nil:
+			return event(*v.event)
+		}
+		return nil
+	}
+	count := func(v result) {
+		switch {
+		case v.artifact != nil:
+			if v.artifact.Deferred && v.artifact.Issue != "" {
 				s.Case.Partial = true
 			}
-			raw, _ := json.Marshal(a)
-			_, e = tx.ExecContext(ctx, "INSERT INTO inventory VALUES(?,?)", a.Path, string(raw))
 		case v.cov != nil:
 			cv := v.cov
 			if cv.Member != 0 {
@@ -474,7 +515,7 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 				s.Files++
 				s.Expanded += cv.Expanded
 			}
-			e = coverage(cv)
+			countCoverage(cv)
 		case v.event != nil:
 			x := v.event
 			if x.Line > 0 {
@@ -505,26 +546,97 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 					historical = true
 				}
 			}
-			e = event(*x)
 			if o.Progress != nil {
 				o.Progress("Index / "+x.Module, s.Files, s.Records, s.Expanded)
 			}
 		}
+	}
+	// Only finding counts and link stats change before a batch is committed.
+	committedFindings := s.Findings
+	committedLevels := maps.Clone(s.Levels)
+	committedLinks := *s.LocalLinks
+	checkpoint := func() {
+		committedFindings, committedLevels, committedLinks = s.Findings, maps.Clone(s.Levels), *s.LocalLinks
+	}
+	storageCutoff := func(err error, phase string) bool {
+		if !c.ReportOnly || !indexStorageLimit(err) {
+			return false
+		}
+		if tx != nil {
+			tx.Rollback()
+			tx = nil
+		}
+		s.Findings, s.Levels, *s.LocalLinks = committedFindings, committedLevels, committedLinks
+		s.Case.Partial, s.IndexLimited = true, true
+		s.Warnings = append(s.Warnings, fmt.Sprintf(
+			"Temporary index storage limit reached during %s after %d records. Findings and metadata from completed batches were saved.",
+			phase, s.Records))
+		return true
+	}
+	var batch []result
+	commitBatch := func() error {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		tx = nil
+		for _, v := range batch {
+			count(v)
+		}
+		clear(batch)
+		batch = batch[:0]
+		checkpoint()
+		return nil
+	}
+	for v := range out {
+		if e != nil || s.IndexLimited {
+			continue
+		}
+		e = write(v)
+		if e == nil && !c.ReportOnly {
+			count(v)
+		} else if e == nil {
+			batch = append(batch, v)
+			if len(batch) == 128 {
+				e = commitBatch()
+				if e == nil {
+					e = ev.Space(dir, o.Config.Reserve)
+				}
+				if e == nil {
+					e = begin()
+				}
+			}
+		}
 		if e != nil {
+			if storageCutoff(e, "analysis") {
+				e = nil
+			}
 			cancel()
 		}
 	}
 	if e != nil {
 		return s, e
 	}
-	if e = <-done; e != nil {
+	if e = <-done; e != nil && !(s.IndexLimited && errors.Is(e, context.Canceled)) {
 		return s, e
 	}
-	for p := range pending {
-		cv := o.source(p)
-		cv.Collection = "absent from manifest"
-		cv.Issue = "requested source absent from verified manifest"
-		if e = coverage(&cv); e != nil {
+	if !s.IndexLimited {
+		for p := range pending {
+			cv := o.source(p)
+			cv.Collection = "absent from manifest"
+			cv.Issue = "requested source absent from verified manifest"
+			if e = write(result{cov: &cv}); e != nil {
+				break
+			}
+			if c.ReportOnly {
+				batch = append(batch, result{cov: &cv})
+			} else {
+				countCoverage(&cv)
+			}
+		}
+		if e == nil && c.ReportOnly {
+			e = commitBatch()
+		}
+		if e != nil && !storageCutoff(e, "analysis") {
 			return s, e
 		}
 	}
@@ -560,42 +672,53 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 		}
 	}
 	s.Warnings = append(s.Warnings, "Analysis used no live service queries, memory analysis or external scanner execution. Native binary logs need trusted exports.", "HTTP responses, forwarded addresses and temporal proximity cannot establish exploitation or data transfer. POST bodies may be absent.", "Missing records may reflect rotation or retention. Snapshot PIDs and inferred time zones require independent verification.")
-	if o.Baseline != "" {
-		if e = compare(ctx, tx, o, event, &s); e != nil {
-			return s, e
-		}
-	} else {
+	if o.Baseline == "" {
 		s.Warnings = append(s.Warnings, "No independent baseline supplied. Deployment and package integrity unknown.")
 	}
-	if o.Progress != nil {
-		o.Progress("Correlate", s.Files, s.Records, s.Expanded)
+	finish := func() error {
+		if c.ReportOnly {
+			// A limit during correlation must leave the indexed findings intact.
+			if err := begin(); err != nil {
+				return err
+			}
+		}
+		if o.Baseline != "" {
+			if err := compare(ctx, tx, o, event, &s); err != nil {
+				return err
+			}
+		}
+		if o.Progress != nil {
+			o.Progress("Correlate", s.Files, s.Records, s.Expanded)
+		}
+		if err := ev.Space(dir, o.Config.Reserve); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE INDEX coverage_path ON coverage(path); CREATE INDEX entity ON links(scope,kind,value,sec,nano,event); CREATE INDEX chronology ON events(ts,id); CREATE INDEX logins ON events(action,ip,username,sec); CREATE INDEX module_time ON events(module,sec); CREATE INDEX findings_event ON findings(event); CREATE INDEX findings_category ON findings(category,severity);`); err != nil {
+			return err
+		}
+		// Corroboration from incomplete or damaged sources has lower confidence.
+		if s.Issues > 0 || s.Unknown > 0 || s.Undated > 0 || s.Discontinuities > 0 {
+			if _, err := tx.ExecContext(ctx, "UPDATE links SET hit=1 WHERE hit=2 AND source IN (SELECT path FROM coverage WHERE issue<>'' OR json_extract(body,'$.Unknown')>0 OR json_extract(body,'$.Undated')>0 OR json_extract(body,'$.Discontinuities')>0)"); err != nil {
+				return err
+			}
+		}
+		if err := correlation.Run(ctx, tx, o.Config, add, s.LocalLinks); err != nil {
+			return err
+		}
+		if err := af.CheckRotations(ctx, tx, o.Config.GapHours, add); err != nil {
+			return err
+		}
+		if err := af.CheckLogins(ctx, tx, add); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
-	if e = ev.Space(dir, o.Config.Reserve); e != nil {
-		return s, e
-	}
-	if _, e = tx.ExecContext(ctx, `CREATE INDEX coverage_path ON coverage(path); CREATE INDEX entity ON links(scope,kind,value,sec,nano,event); CREATE INDEX chronology ON events(ts,id); CREATE INDEX logins ON events(action,ip,username,sec); CREATE INDEX module_time ON events(module,sec); CREATE INDEX findings_event ON findings(event); CREATE INDEX findings_category ON findings(category,severity);`); e != nil {
-		return s, e
-	}
-	// A record can still be a useful lead in a damaged source, but
-	// its corroboration cannot receive the highest confidence.
-	if s.Issues > 0 || s.Unknown > 0 || s.Undated > 0 || s.Discontinuities > 0 {
-		if _, e = tx.ExecContext(ctx, "UPDATE links SET hit=1 WHERE hit=2 AND source IN (SELECT path FROM coverage WHERE issue<>'' OR json_extract(body,'$.Unknown')>0 OR json_extract(body,'$.Undated')>0 OR json_extract(body,'$.Discontinuities')>0)"); e != nil {
+	if !s.IndexLimited {
+		if e = finish(); e != nil && !storageCutoff(e, "correlation") {
 			return s, e
 		}
 	}
-	if e = correlation.Run(ctx, tx, o.Config, add, s.LocalLinks); e != nil {
-		return s, e
-	}
-	if e = af.CheckRotations(ctx, tx, o.Config.GapHours, add); e != nil {
-		return s, e
-	}
-	if e = af.CheckLogins(ctx, tx, add); e != nil {
-		return s, e
-	}
 	s.finishModules(unknown, issues)
-	if e = tx.Commit(); e != nil {
-		return s, e
-	}
 	if e = db.Close(); e != nil {
 		return s, e
 	}
