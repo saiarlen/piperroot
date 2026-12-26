@@ -282,8 +282,8 @@ func (m *guide) reportView(line func(string), width int) {
 		site := m.report.Sites[i]
 		nameWidth := min(30, max(14, width/3))
 		name := ansi.Truncate(site.Name, nameWidth, "…")
-		styled := site.Result
-		if strings.Contains(styled, "Review") || strings.Contains(styled, "incomplete") {
+		styled := ansi.Truncate(site.Result, max(1, width-nameWidth-4), "…")
+		if strings.Contains(site.Result, "Review") || strings.Contains(site.Result, "incomplete") || strings.Contains(site.Result, "attempts") {
 			styled = guideAmber.Render(styled)
 		}
 		row := name + strings.Repeat(" ", max(2, nameWidth+2-ansi.StringWidth(name))) + styled
@@ -309,7 +309,7 @@ func (m *guide) details(width int) []string {
 	switch m.detail {
 	case "site":
 		site := m.report.Sites[m.index]
-		lines = append([]string{site.Name, ""}, site.Detail()...)
+		lines = append([]string{guideBlue.Render(site.Name), ""}, site.Detail()...)
 	case "inventory":
 		lines = []string{"Server inventory", m.report.Host, m.report.OS, m.report.DatabaseLogs, "", "Database services"}
 		if len(m.report.Databases) == 0 {

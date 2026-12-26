@@ -69,6 +69,10 @@ func (s *scan) virtualHost(p string, block [][]string) {
 				s.warn("Unresolved document root in " + p)
 			}
 		case "access_log", "error_log":
+			if v[0] == "access_log" && len(v) > 2 && v[2] == "bytes" && strings.HasSuffix(arg, ".bytes") {
+				// A bandwidth counter has no requests or HTTP outcomes to inspect.
+				continue
+			}
 			if literal(arg) {
 				add(&a.Logs, arg)
 				if v[0] == "access_log" {
@@ -125,8 +129,14 @@ func (s *scan) apache(p, raw string) {
 			block = append(block, append([]string{"server_name"}, f[1:]...))
 		case "documentroot":
 			block = append(block, []string{"root", strings.Trim(f[1], "\"")})
-		case "customlog", "errorlog":
-			block = append(block, []string{"access_log", strings.Trim(f[1], "\"")})
+		case "customlog":
+			log := []string{"access_log", strings.Trim(f[1], "\"")}
+			if len(f) > 2 {
+				log = append(log, strings.Trim(f[2], "\""))
+			}
+			block = append(block, log)
+		case "errorlog":
+			block = append(block, []string{"error_log", strings.Trim(f[1], "\"")})
 		case "proxypass":
 			if len(f) > 2 {
 				block = append(block, []string{"proxy_pass", f[2]})

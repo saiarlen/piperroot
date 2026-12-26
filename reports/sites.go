@@ -30,11 +30,53 @@ type SiteReport struct {
 
 type Website struct {
 	Name, Result, Files, Database string
+	Assessment                    string           `json:",omitempty"`
+	Gaps                          []string         `json:",omitempty"`
+	SQLRequests                   *RequestOutcomes `json:",omitempty"`
 	Roots                         []string
 	Logs                          []LogResult
 	Alerts                        []SiteAlert
 	IPs                           []IPResult
 	Findings                      int
+}
+
+type RequestOutcomes struct {
+	Total, Forbidden, NotFound, Redirected, Success, Other, Unknown int
+}
+
+func (r *RequestOutcomes) add(status string) {
+	r.Total++
+	code, _ := strconv.Atoi(status)
+	switch {
+	case code == 403:
+		r.Forbidden++
+	case code == 404:
+		r.NotFound++
+	case code >= 200 && code < 300:
+		r.Success++
+	case code >= 300 && code < 400:
+		r.Redirected++
+	case code >= 100 && code < 600:
+		r.Other++
+	default:
+		r.Unknown++
+	}
+}
+
+func (r RequestOutcomes) responses() string {
+	var parts []string
+	for _, outcome := range []struct {
+		count int
+		label string
+	}{
+		{r.Forbidden, "forbidden"}, {r.NotFound, "not found"}, {r.Redirected, "redirected"},
+		{r.Success, "returned HTTP 2xx"}, {r.Other, "other responses"}, {r.Unknown, "response unknown"},
+	} {
+		if outcome.count > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", outcome.count, outcome.label))
+		}
+	}
+	return strings.Join(parts, ", ") + "."
 }
 
 type LogResult struct {
@@ -78,12 +120,12 @@ func NewSiteReport(inv *discovery.Inventory, dry bool, checks map[string]string)
 		if !nginx.IsConfig(strings.TrimPrefix(site.Config, "/")) {
 			continue
 		}
-		row := Website{Name: d.Safe(site.Name), Result: "Waiting", Database: "Database not linked", Files: "Files not checked"}
+		row := Website{Name: d.Safe(site.Name), Result: "Waiting", Database: "No database identified for this site", Files: "Files not checked"}
 		for _, root := range site.Roots {
 			row.Roots = append(row.Roots, d.Safe(root))
 		}
 		if len(site.Databases) > 0 {
-			row.Database = d.Safe(strings.Join(site.Databases, ", "))
+			row.Database = "Detected databases  " + d.Safe(strings.Join(site.Databases, ", "))
 		}
 		for _, log := range site.Logs {
 			state := checks[strings.TrimPrefix(log, "/")]
@@ -126,7 +168,8 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 		}
 	}
 	fileCount := make(map[string]int)
-	fileGaps := make(map[string]bool)
+	fileGaps := make(map[string]int)
+	firstFileGap := make(map[string]string)
 	dbRecords := 0
 	err := rows.coverage(ctx, false, func(c analysis.Coverage) error {
 		if _, ok := coverage[c.Path]; ok {
@@ -148,7 +191,16 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 					case "captured", "empty", "partial":
 						fileCount[site]++
 					}
-					fileGaps[site] = fileGaps[site] || c.Issue != "" && c.Collection != "captured"
+					if c.Collection == "partial" || c.Issue != "" && c.Collection != "captured" {
+						fileGaps[site]++
+						if firstFileGap[site] == "" {
+							reason := coverageReason(c)
+							if reason == "" {
+								reason = "Only part of the file was available"
+							}
+							firstFileGap[site] = fmt.Sprintf("%s (%s)", d.Clip(filepath.Base(c.Path), 70), d.Clip(reason, 100))
+						}
+					}
 					break
 				}
 			}
@@ -169,11 +221,20 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 		site := &report.Sites[i]
 		if fileCount[site.Name] > 0 {
 			site.Files = fmt.Sprintf("%d site files checked", fileCount[site.Name])
-			if fileGaps[site.Name] {
-				site.Files += " with gaps"
-			}
+		} else if len(site.Roots) == 0 {
+			site.Gaps = append(site.Gaps, "No website folder was identified.")
+		} else {
+			site.Gaps = append(site.Gaps, "No site files could be checked.")
 		}
-		accessParsed, missing := false, false
+		if n := fileGaps[site.Name]; n > 0 {
+			reason := fmt.Sprintf("%d site files had coverage gaps, including %s.", n, firstFileGap[site.Name])
+			if n == 1 {
+				reason = fmt.Sprintf("Site file check incomplete for %s.", firstFileGap[site.Name])
+			}
+			site.Gaps = append(site.Gaps, reason)
+		}
+		accessParsed, logGaps := false, 0
+		firstLogGap := ""
 		for j := range site.Logs {
 			log := &site.Logs[j]
 			c := coverage[strings.TrimPrefix(log.Path, "/")]
@@ -181,38 +242,52 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 			switch {
 			case c.Path == "":
 				log.State = "Not collected"
+			case c.Collection == "empty" && (c.Issue == "" || c.Issue == "no log records available"):
+				log.State = "Empty"
+			case c.Collection == "partial" && c.Issue == "":
+				log.State = "Only part of this log was collected"
 			case c.Issue != "":
-				log.State = d.Clip(c.Issue, 150)
+				log.State = d.Clip(coverageReason(c), 150)
 			case c.Unknown > 0:
-				log.State = fmt.Sprintf("%d records unrecognized", c.Unknown)
+				log.State = fmt.Sprintf("%d records could not be read", c.Unknown)
 			case c.Parsed > 0:
 				log.State = "Checked"
-			case c.Collection == "empty":
-				log.State = "Empty"
 			default:
 				log.State = "No readable records"
 			}
-			missing = missing || c.Collection != "empty" && log.State != "Checked"
+			if log.State != "Empty" && log.State != "Checked" {
+				logGaps++
+				if firstLogGap == "" {
+					firstLogGap = fmt.Sprintf("%s (%s)", d.Clip(filepath.Base(log.Path), 70), log.State)
+				}
+			}
 			accessParsed = accessParsed || c.Parsed > 0 &&
 				(slices.Contains(access[site.Name], log.Path) || slices.Contains(access[site.Name], discovery.LogBase(log.Path)))
 		}
-		site.Result = "No findings to review"
-		if missing || !accessParsed || fileGaps[site.Name] || fileCount[site.Name] == 0 {
-			site.Result = "Check incomplete"
+		switch {
+		case len(access[site.Name]) == 0:
+			site.Gaps = append(site.Gaps, "No request log was configured for this site.")
+		case !accessParsed:
+			site.Gaps = append(site.Gaps, "No requests could be read from the configured logs.")
+		}
+		if logGaps > 0 {
+			reason := fmt.Sprintf("%d web logs had coverage gaps, including %s.", logGaps, firstLogGap)
+			if logGaps == 1 {
+				reason = fmt.Sprintf("Web log check incomplete for %s.", firstLogGap)
+			}
+			site.Gaps = append(site.Gaps, reason)
 		}
 	}
 	dbBySite, err := rows.databases(ctx)
 	if err != nil {
 		return report, err
 	}
-	for i := range report.Sites {
-		site := &report.Sites[i]
-		if n := dbBySite[site.Name]; n > 0 {
-			site.Database += fmt.Sprintf(" / %d statement records linked", n)
-		} else {
-			site.Database += " / No statement records linked"
-		}
+	dbExpected := make(map[string]bool)
+	for _, site := range inv.Sites {
+		dbExpected[d.Safe(site.Name)] = len(site.Databases) > 0
 	}
+	seenSQL := make(map[int64]struct{})
+	attempts, corroborating := make(map[string]int), make(map[string]int)
 	err = rows.findings(ctx, func(f tl.Finding) error {
 		r, e := f.Rule, f.Event
 		if r.Status == d.Insufficient || (r.Severity != "HIGH" && r.Severity != "CRITICAL" && r.Status != d.Attempt) {
@@ -224,10 +299,20 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 			return nil
 		}
 		site.Findings++
-		if site.Result == "Check incomplete" {
-			site.Result = "Review needed / Check incomplete"
-		} else if site.Result == "No findings to review" {
-			site.Result = "Review needed"
+		if r.Status == d.Attempt {
+			attempts[site.Name]++
+		}
+		if r.Status == d.Strong {
+			corroborating[site.Name]++
+		}
+		if e.Module == "web" && isSQL(r.ID) && r.ID != "WEB.nosql" {
+			if _, counted := seenSQL[e.ID]; !counted {
+				seenSQL[e.ID] = struct{}{}
+				if site.SQLRequests == nil {
+					site.SQLRequests = &RequestOutcomes{}
+				}
+				site.SQLRequests.add(e.Fields["status"])
+			}
 		}
 		status := "Suspicious activity"
 		if r.Status == d.Attempt {
@@ -258,7 +343,63 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 		}
 		return nil
 	})
-	return report, err
+	if err != nil {
+		return report, err
+	}
+	for i := range report.Sites {
+		site := &report.Sites[i]
+		if n := dbBySite[site.Name]; n > 0 {
+			statementCoverage := fmt.Sprintf("%d database statement records linked to this site", n)
+			if dbExpected[site.Name] {
+				site.Database += " / " + statementCoverage
+			} else {
+				site.Database = statementCoverage
+			}
+		} else if dbExpected[site.Name] || site.SQLRequests != nil {
+			site.Gaps = append(site.Gaps, "Database statements could not be linked to this site.")
+		}
+		site.Assessment = "No compromise confirmed by this scan."
+		switch {
+		case corroborating[site.Name] > 0:
+			site.Assessment = fmt.Sprintf("%d findings are supported by related evidence and need review.", corroborating[site.Name])
+			site.Result = "Review needed"
+		case site.Findings == 0:
+			site.Result = "No findings to review"
+		case site.Findings == attempts[site.Name]:
+			site.Result = "Attack attempts seen"
+		default:
+			site.Result = "Review needed"
+		}
+		if len(site.Gaps) > 0 {
+			if site.Findings == 0 {
+				site.Result = "Check incomplete"
+			} else {
+				site.Result += " / Check incomplete"
+			}
+		}
+	}
+	return report, nil
+}
+
+var logIssueLabels = strings.NewReplacer(
+	"timestamp discontinuity", "Gap or reversal in log timestamps",
+	"no log records available", "No log records available",
+	"record size limit", "Some log entries exceeded the size limit",
+	"outside site log locations", "Log path outside the scanned locations",
+)
+
+func coverageReason(c analysis.Coverage) string {
+	switch {
+	case c.Collection == "missing" || strings.Contains(c.Issue, "no such file or directory"):
+		return "File was missing"
+	case c.Collection == "permission denied":
+		return "Permission to read this file was denied"
+	case c.Collection == "size limit":
+		return "File exceeded the scan size limit"
+	case c.Issue == "mount boundary":
+		return "File was on a volume outside the scan"
+	}
+	return logIssueLabels.Replace(c.Issue)
 }
 
 func (r SiteReport) Text() string {
@@ -286,9 +427,28 @@ func (r SiteReport) Text() string {
 }
 
 func (s Website) Detail() []string {
-	lines := []string{s.Result, s.Files, s.Database, ""}
+	lines := []string{s.Result}
+	if s.Assessment != "" {
+		lines = append(lines, s.Assessment)
+	}
+	if r := s.SQLRequests; r != nil {
+		requests := "requests"
+		if r.Total == 1 {
+			requests = "request"
+		}
+		lines = append(lines, "", fmt.Sprintf("%d %s matched SQL injection patterns.", r.Total, requests), r.responses(), "Database impact remains unverified.")
+	}
+	if len(s.Gaps) > 0 {
+		lines = append(lines, "", "Why checks were incomplete")
+		for _, reason := range s.Gaps {
+			lines = append(lines, "• "+reason)
+		}
+	}
+	lines = append(lines, "", s.Files, s.Database, "")
 	if len(s.Logs) == 0 {
 		lines = append(lines, "No site log path identified")
+	} else {
+		lines = append(lines, "Web logs")
 	}
 	for _, log := range s.Logs {
 		line := log.Path + "  " + log.State
@@ -299,6 +459,9 @@ func (s Website) Detail() []string {
 	}
 	if len(s.Logs) > 0 {
 		lines = append(lines, "")
+	}
+	if len(s.Alerts) > 0 {
+		lines = append(lines, "Findings to review")
 	}
 	for _, alert := range s.Alerts {
 		lines = append(lines, alert.Evidence+"  "+alert.Title, alert.Path)

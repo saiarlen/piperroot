@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"path"
+	"regexp"
 	"strings"
 
 	d "piperroot/internal/detection"
@@ -17,6 +18,34 @@ import (
 )
 
 const assetProbeBytes = 64 << 10
+
+var inlineRaster = regexp.MustCompile(`(?i)data:image/(?:png|jpeg|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon);base64,`)
+
+// Mask raster bytes embedded in SVG while leaving its markup and scripts
+// visible to the source rules. The overlap can contain the start of a data URI.
+func maskRaster(data []byte, previous int, inRaster bool) bool {
+	start := 0
+	if inRaster {
+		start = previous
+	}
+	for {
+		if !inRaster {
+			header := inlineRaster.FindIndex(data[start:])
+			if header == nil {
+				return false
+			}
+			start += header[1]
+		}
+		for start < len(data) && strings.IndexByte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=", data[start]) >= 0 {
+			data[start] = ' '
+			start++
+		}
+		if start == len(data) {
+			return true
+		}
+		inRaster = false
+	}
+}
 
 func contentBufferSize(name string, maxLine int) int {
 	if malware.WebAsset(name) {
@@ -64,6 +93,7 @@ func scanSource(ctx context.Context, a ev.Artifact, name string, c *Coverage, en
 	}
 	overlap := min(maxOverlap, r.Size()/2)
 	var tail, window []byte
+	svg, inRaster := path.Ext(name) == ".svg", false
 	seen := make(map[string]bool)
 	for line := 1; ; {
 		if err := ctx.Err(); err != nil {
@@ -77,6 +107,9 @@ func scanSource(ctx context.Context, a ev.Artifact, name string, c *Coverage, en
 				window = append(window[:0], tail...)
 				window = append(window, part...)
 				data = window
+			}
+			if svg {
+				inRaster = maskRaster(data, len(tail), inRaster)
 			}
 			var hits []d.Rule
 			for _, rule := range tl.SourceFindings(name, strings.TrimRight(string(data), "\r\n"), eng) {
@@ -103,6 +136,7 @@ func scanSource(ctx context.Context, a ev.Artifact, name string, c *Coverage, en
 			return
 		}
 		line++
+		inRaster = false
 		tail = tail[:0]
 		clear(seen)
 	}

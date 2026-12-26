@@ -42,6 +42,7 @@ func Inspect(a ev.Artifact, head string, start time.Time) []d.Rule {
 			php = strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(lowerHead, "\ufeff")), "<?php")
 		}
 		script := strings.HasPrefix(head, "#!") || php
+		completeHeader := a.Issue == "" && int64(len(head)) == a.Size
 		if a.Mode&06000 != 0 {
 			add("setid", "MEDIUM", "Set-ID permission present")
 		}
@@ -56,9 +57,9 @@ func Inspect(a ev.Artifact, head string, start time.Time) []d.Rule {
 		}
 		webAssets := upload || strings.Contains(path.Dir(p)+"/", "/static/")
 		transient := strings.Contains(p, "/tmp/") || strings.Contains(p, "/shm/")
-		if (elf || script) && (webAssets || transient) {
+		if (elf || script) && (webAssets || transient) && !(upload && base == "index.php" && completeHeader && silenceStub(head)) {
 			add("payload", "HIGH", "Executable content in a writable or static location")
-		} else if transient && !webAssets && a.Mode&0111 != 0 {
+		} else if transient && !webAssets && a.Mode&0111 != 0 && !(base == ".htaccess" && completeHeader && denyAll(head)) {
 			add("payload", "HIGH", "Execute permissions in a temporary location")
 		}
 		if (elf || script) && strings.Contains(" .png .jpg .gif .ico .css .pdf .jpeg ", " "+path.Ext(p)+" ") {
@@ -76,4 +77,20 @@ func Inspect(a ev.Artifact, head string, start time.Time) []d.Rule {
 		}
 	}
 	return out
+}
+
+func silenceStub(data string) bool {
+	open, comment, ok := strings.Cut(strings.TrimSpace(strings.ReplaceAll(data, "\r\n", "\n")), "\n")
+	if !ok || !strings.EqualFold(strings.TrimSpace(open), "<?php") {
+		return false
+	}
+	return strings.TrimSpace(strings.TrimSuffix(comment, "?>")) == "// Silence is golden."
+}
+
+func denyAll(data string) bool {
+	switch strings.ToLower(strings.TrimSpace(data)) {
+	case "deny from all", "require all denied":
+		return true
+	}
+	return false
 }
