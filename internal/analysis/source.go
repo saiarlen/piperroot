@@ -16,6 +16,15 @@ import (
 	tl "piperroot/internal/timeline"
 )
 
+const assetProbeBytes = 64 << 10
+
+func contentBufferSize(name string, maxLine int) int {
+	if malware.WebAsset(name) {
+		return assetProbeBytes
+	}
+	return min(64<<10, maxLine)
+}
+
 func metadataAsset(name string) bool {
 	switch path.Ext(name) {
 	case ".svg":
@@ -48,7 +57,12 @@ func staticSource(name string) bool {
 // signatures across read boundaries without indexing the source as events.
 func scanSource(ctx context.Context, a ev.Artifact, name string, c *Coverage, eng d.Engine, push func(result) bool, r *bufio.Reader) {
 	c.Module, c.ScannedSource = "source", true
-	overlap := min(1024, r.Size()/2)
+	const maxOverlap = 1024
+	// Keep the combined window within the encoded-literal inspector's limit.
+	if size := 64<<10 - maxOverlap; r.Size() > size {
+		r = bufio.NewReaderSize(ev.Reader{Ctx: ctx, R: r}, size)
+	}
+	overlap := min(maxOverlap, r.Size()/2)
 	var tail, window []byte
 	seen := make(map[string]bool)
 	for line := 1; ; {

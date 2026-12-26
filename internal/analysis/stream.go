@@ -196,15 +196,6 @@ func (o Options) stream(ctx context.Context, a ev.Artifact, out chan<- result, e
 		c.warn("Docker inventory limit")
 		return
 	}
-	if !mapped && a.Kind == "file" && malware.WebAsset(base) {
-		prefix, _ := reader.Peek(64 << 10)
-		if hit, line := malware.EmbeddedScript(eng, prefix); hit != nil {
-			finding := tl.Event{Source: a.Path, SHA256: a.SHA256, Line: line, Module: "source", Action: "embedded.script", Parsed: true, Fields: map[string]string{"file": d.Safe("/" + a.Path)}, Hits: []d.Rule{*hit}}
-			if !push(result{event: &finding}) {
-				return
-			}
-		}
-	}
 	if !mapped && nginx.IsConfig(a.Path) {
 		c.Module = "persistence"
 		c.NginxConfig = o.formats.Configs[a.Path]
@@ -232,7 +223,7 @@ func (o Options) stream(ctx context.Context, a ev.Artifact, out chan<- result, e
 		r = z
 	}
 	lr := &io.LimitedReader{R: r, N: o.Config.MaxExpanded + 1}
-	br := bufio.NewReaderSize(lr, min(64<<10, o.Config.MaxLine))
+	br := bufio.NewReaderSize(lr, contentBufferSize(base, o.Config.MaxLine))
 	defer func() {
 		c.Expanded = o.Config.MaxExpanded + 1 - lr.N - int64(br.Buffered())
 		if lr.N == 0 {
@@ -271,6 +262,18 @@ func (o Options) records(ctx context.Context, a ev.Artifact, c *Coverage, eng d.
 	format, custom := o.formats.Lookup(a.Path, o.Config.SourceScopes[a.Path])
 	configuration := !mapped && c.Member == 0 && nginx.IsConfig(a.Path)
 	static := !mapped && !custom && !configuration
+	if static && malware.WebAsset(base) {
+		prefix, err := br.Peek(assetProbeBytes)
+		if err != nil && err != io.EOF {
+			c.warn(err.Error())
+		}
+		if hit, line := malware.EmbeddedScript(eng, prefix); hit != nil {
+			e := tl.Event{Source: a.Path, SHA256: a.SHA256, Line: line, Module: "source", Action: "embedded.script", Parsed: true, Fields: map[string]string{"file": d.Safe("/" + a.Path)}, Hits: []d.Rule{*hit}}
+			if !push(result{event: &e}) {
+				return
+			}
+		}
+	}
 	if static && metadataAsset(base) {
 		c.Module = "filesystem"
 		return

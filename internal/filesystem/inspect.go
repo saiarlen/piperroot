@@ -34,7 +34,14 @@ func Inspect(a ev.Artifact, head string, start time.Time) []d.Rule {
 	}
 	if a.Kind == "file" {
 		elf := strings.HasPrefix(head, "\x7fELF")
-		script := strings.HasPrefix(head, "#!") || strings.Contains(strings.ToLower(head), "<?php")
+		upload := UploadPath(p)
+		lowerHead := strings.ToLower(head)
+		php := strings.Contains(lowerHead, "<?php")
+		if upload && path.Ext(p) == ".txt" {
+			// A tag mentioned in ordinary uploaded text is not a script header.
+			php = strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(lowerHead, "\ufeff")), "<?php")
+		}
+		script := strings.HasPrefix(head, "#!") || php
 		if a.Mode&06000 != 0 {
 			add("setid", "MEDIUM", "Set-ID permission present")
 		}
@@ -47,7 +54,7 @@ func Inspect(a ev.Artifact, head string, start time.Time) []d.Rule {
 		if a.Mod.After(start.Add(24 * time.Hour)) {
 			add("future", "MEDIUM", "Modification time is in the future relative to collection")
 		}
-		webAssets := UploadPath(p) || strings.Contains(path.Dir(p)+"/", "/static/")
+		webAssets := upload || strings.Contains(path.Dir(p)+"/", "/static/")
 		transient := strings.Contains(p, "/tmp/") || strings.Contains(p, "/shm/")
 		if (elf || script) && (webAssets || transient) {
 			add("payload", "HIGH", "Executable content in a writable or static location")

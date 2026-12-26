@@ -22,13 +22,16 @@ func ParseNginx(a ev.Artifact, n int, raw string, b nginx.Binding, c configs.Con
 		return gap("unsupported or ambiguous Nginx log format")
 	}
 	if b.Format.ErrorLog {
-		// A reverse proxy can point to an Apache error log. The binding
-		// supplies site attribution; the destination supplies the log family.
+		// A bound error log can contain either server's error record format.
 		parserPath, family := "/nginx/error.log", "Nginx"
+		otherPath := "/apache2/error.log"
 		if apacheLogPath("/" + strings.ToLower(a.Path)) {
-			parserPath, family = "/apache2/error.log", "Apache"
+			parserPath, otherPath, family = otherPath, parserPath, "Apache"
 		}
 		if e, ok := serverError(a, n, parserPath, raw, c, loc, eng); ok {
+			return e
+		}
+		if e, ok := serverError(a, n, otherPath, raw, c, loc, eng); ok {
 			return e
 		}
 		return gap("unrecognized " + family + " error record")

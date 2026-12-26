@@ -97,15 +97,20 @@ func (o Options) archive(ctx context.Context, a ev.Artifact, c *Coverage, eng d.
 					return push(v)
 				}
 				r := &io.LimitedReader{R: tr, N: h.Size}
-				reader := bufio.NewReaderSize(r, min(64<<10, o.Config.MaxLine))
+				reader := bufio.NewReaderSize(r, contentBufferSize(strings.ToLower(name), o.Config.MaxLine))
 				// Exact path mappings apply only to standalone objects. A
 				// member with the same name cannot borrow their authority.
 				nested := o
 				nested.Config.LogSources = nil
+				nested.formats.Formats = nil
 				nested.records(ctx, child, &item, eng, loc, emit, reader, nil, strings.ToLower(name))
 				item.Expanded = h.Size - r.N - int64(reader.Buffered())
+				// Prefix-only checks can leave bytes for the archive reader to skip.
+				// Check that those bytes exist before reporting a short member.
 				if r.N > 0 && item.Issue == "" {
-					item.warn("short archive member")
+					if _, err := io.Copy(io.Discard, ev.Reader{Ctx: ctx, R: r}); err != nil || r.N > 0 {
+						item.warn("short or unreadable archive member")
+					}
 				}
 			}
 		}
