@@ -19,7 +19,7 @@ import (
 
 const assetProbeBytes = 64 << 10
 
-var inlineRaster = regexp.MustCompile(`(?i)data:image/(?:png|jpeg|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon);base64,`)
+var inlineRaster = regexp.MustCompile(`(?i)\bhref[ \t]*=[ \t]*["']data:image/(?:png|jpeg|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon);base64,`)
 
 // Mask raster bytes embedded in SVG while leaving its markup and scripts
 // visible to the source rules. The overlap can contain the start of a data URI.
@@ -36,8 +36,14 @@ func maskRaster(data []byte, previous int, inRaster bool) bool {
 			}
 			start += header[1]
 		}
-		for start < len(data) && strings.IndexByte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=", data[start]) >= 0 {
-			data[start] = ' '
+		for start < len(data) {
+			ch := data[start]
+			if strings.IndexByte(" \t\r\n", ch) < 0 {
+				if strings.IndexByte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=", ch) < 0 {
+					break
+				}
+				data[start] = ' '
+			}
 			start++
 		}
 		if start == len(data) {
@@ -136,7 +142,6 @@ func scanSource(ctx context.Context, a ev.Artifact, name string, c *Coverage, en
 			return
 		}
 		line++
-		inRaster = false
 		tail = tail[:0]
 		clear(seen)
 	}

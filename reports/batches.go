@@ -20,11 +20,12 @@ import (
 )
 
 type batchRow struct {
-	Finding  *tl.Finding           `json:",omitempty"`
-	Event    *tl.Event             `json:",omitempty"`
-	Coverage *analysis.Coverage    `json:",omitempty"`
-	Database map[string]int        `json:",omitempty"`
-	Saved    *analysis.ReportBatch `json:",omitempty"`
+	Finding  *tl.Finding                `json:",omitempty"`
+	Event    *tl.Event                  `json:",omitempty"`
+	Coverage *analysis.Coverage         `json:",omitempty"`
+	Database map[string]int             `json:",omitempty"`
+	Requests map[string]RequestOutcomes `json:",omitempty"`
+	Saved    *analysis.ReportBatch      `json:",omitempty"`
 }
 
 // BatchJournal preserves report data before the temporary index is reused.
@@ -135,6 +136,15 @@ func (j *BatchJournal) Save(ctx context.Context, db *sql.DB, batch analysis.Repo
 			return err
 		}
 	}
+	requests, err := requestCounts(ctx, db, batch.AfterEvent)
+	if err != nil {
+		return err
+	}
+	if len(requests) != 0 {
+		if err := write(batchRow{Requests: requests}); err != nil {
+			return err
+		}
+	}
 	if err := write(batchRow{Saved: &batch}); err != nil {
 		return err
 	}
@@ -238,15 +248,23 @@ func (j *BatchJournal) rows() reportRows {
 				return nil
 			})
 		},
-		databases: func(ctx context.Context) (map[string]int, error) {
-			counts := make(map[string]int)
+		siteTotals: func(ctx context.Context) (siteTotals, error) {
+			totals := siteTotals{
+				databases: make(map[string]int),
+				requests:  make(map[string]RequestOutcomes),
+			}
 			err := j.read(ctx, func(row batchRow) error {
 				for site, count := range row.Database {
-					counts[site] += count
+					totals.databases[site] += count
+				}
+				for site, batch := range row.Requests {
+					total := totals.requests[site]
+					total.merge(batch)
+					totals.requests[site] = total
 				}
 				return nil
 			})
-			return counts, err
+			return totals, err
 		},
 	}
 }

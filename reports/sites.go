@@ -25,6 +25,7 @@ type SiteReport struct {
 	Sites               []Website
 	Services, Databases []string
 	DatabaseLogs        string
+	CoverageNote        string `json:",omitempty"`
 	Unassigned          int
 }
 
@@ -42,6 +43,16 @@ type Website struct {
 
 type RequestOutcomes struct {
 	Total, Forbidden, NotFound, Redirected, Success, Other, Unknown int
+}
+
+func (r *RequestOutcomes) merge(other RequestOutcomes) {
+	r.Total += other.Total
+	r.Forbidden += other.Forbidden
+	r.NotFound += other.NotFound
+	r.Redirected += other.Redirected
+	r.Success += other.Success
+	r.Other += other.Other
+	r.Unknown += other.Unknown
 }
 
 func (r *RequestOutcomes) add(status string) {
@@ -86,6 +97,18 @@ type LogResult struct {
 
 type SiteAlert struct {
 	Title, Evidence, Path, IP, Response, Next string
+	Severity                                  string `json:",omitempty"`
+}
+
+func (a SiteAlert) priority() int {
+	switch {
+	case a.Severity == "CRITICAL":
+		return 0
+	case a.Evidence == "Corroborating evidence":
+		return 1
+	default:
+		return 2
+	}
 }
 
 type IPResult struct {
@@ -149,6 +172,11 @@ func BuildSiteReport(ctx context.Context, db *sql.DB, s analysis.Summary, inv *d
 func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, inv *discovery.Inventory, dir string) (SiteReport, error) {
 	report := NewSiteReport(inv, false, nil)
 	report.Directory, report.Partial = dir, s.Case.Partial
+	if s.ReportLimited {
+		report.CoverageNote = "Report storage filled up. These results cover the saved batches."
+	} else if s.IndexLimited {
+		report.CoverageNote = "The analysis storage limit interrupted the scan."
+	}
 	byName := make(map[string]*Website, len(report.Sites))
 	access := make(map[string][]string, len(report.Sites))
 	coverage := make(map[string]analysis.Coverage)
@@ -156,6 +184,9 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 	for i := range report.Sites {
 		site := &report.Sites[i]
 		byName[site.Name] = site
+		if report.CoverageNote != "" {
+			site.Gaps = append(site.Gaps, report.CoverageNote)
+		}
 		for _, log := range site.Logs {
 			path := strings.TrimPrefix(log.Path, "/")
 			coverage[path] = analysis.Coverage{}
@@ -278,7 +309,7 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 			site.Gaps = append(site.Gaps, reason)
 		}
 	}
-	dbBySite, err := rows.databases(ctx)
+	totals, err := rows.siteTotals(ctx)
 	if err != nil {
 		return report, err
 	}
@@ -286,7 +317,6 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 	for _, site := range inv.Sites {
 		dbExpected[d.Safe(site.Name)] = len(site.Databases) > 0
 	}
-	seenSQL := make(map[int64]struct{})
 	attempts, corroborating := make(map[string]int), make(map[string]int)
 	err = rows.findings(ctx, func(f tl.Finding) error {
 		r, e := f.Rule, f.Event
@@ -305,34 +335,30 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 		if r.Status == d.Strong {
 			corroborating[site.Name]++
 		}
-		if e.Module == "web" && isSQL(r.ID) && r.ID != "WEB.nosql" {
-			if _, counted := seenSQL[e.ID]; !counted {
-				seenSQL[e.ID] = struct{}{}
-				if site.SQLRequests == nil {
-					site.SQLRequests = &RequestOutcomes{}
-				}
-				site.SQLRequests.add(e.Fields["status"])
-			}
-		}
 		status := "Suspicious activity"
 		if r.Status == d.Attempt {
 			status = "Attack attempt observed"
 		} else if r.Status == d.Strong {
 			status = "Corroborating evidence"
 		}
-		if len(site.Alerts) < 16 {
+		alert := SiteAlert{Evidence: status, Severity: r.Severity}
+		slot := slices.IndexFunc(site.Alerts, func(current SiteAlert) bool { return current.priority() > alert.priority() })
+		if slot < 0 {
+			slot = len(site.Alerts)
+		}
+		if slot < 16 {
 			source := e.Source
 			if e.Line > 0 {
 				source += " (record " + strconv.Itoa(e.Line) + ")"
 			}
-			a := SiteAlert{
-				Title: d.Clip(d.Safe(r.Description), 160), Evidence: status,
-				Path: d.Clip(d.Safe(source), 300), Next: d.Clip(d.Safe(r.Next), 240),
-			}
+			alert.Title = d.Clip(d.Safe(r.Description), 160)
+			alert.Path = d.Clip(d.Safe(source), 300)
+			alert.Next = d.Clip(d.Safe(r.Next), 240)
 			if e.Module == "web" {
-				a.IP, a.Response = d.Safe(e.Fields["ip"]), d.Safe(e.Fields["status"])
+				alert.IP, alert.Response = d.Safe(e.Fields["ip"]), d.Safe(e.Fields["status"])
 			}
-			site.Alerts = append(site.Alerts, a)
+			site.Alerts = slices.Insert(site.Alerts, slot, alert)
+			site.Alerts = site.Alerts[:min(len(site.Alerts), 16)]
 		}
 		if ip := e.Fields["ip"]; e.Module == "web" && ip != "" {
 			if j := slices.IndexFunc(site.IPs, func(row IPResult) bool { return row.IP == ip }); j >= 0 {
@@ -348,7 +374,10 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 	}
 	for i := range report.Sites {
 		site := &report.Sites[i]
-		if n := dbBySite[site.Name]; n > 0 {
+		if count, ok := totals.requests[site.Name]; ok {
+			site.SQLRequests = &count
+		}
+		if n := totals.databases[site.Name]; n > 0 {
 			statementCoverage := fmt.Sprintf("%d database statement records linked to this site", n)
 			if dbExpected[site.Name] {
 				site.Database += " / " + statementCoverage
@@ -405,7 +434,9 @@ func coverageReason(c analysis.Coverage) string {
 func (r SiteReport) Text() string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "PiperRoot\n%s\n\n", r.Host)
-	if r.Partial {
+	if r.CoverageNote != "" {
+		fmt.Fprintln(&out, r.CoverageNote)
+	} else if r.Partial {
 		out.WriteString("Some checks were incomplete. See the coverage listed for each site.\n")
 	}
 	if r.DatabaseLogs != "" {
@@ -464,7 +495,11 @@ func (s Website) Detail() []string {
 		lines = append(lines, "Findings to review")
 	}
 	for _, alert := range s.Alerts {
-		lines = append(lines, alert.Evidence+"  "+alert.Title, alert.Path)
+		title := alert.Evidence
+		if alert.Severity == "CRITICAL" {
+			title = "Critical finding"
+		}
+		lines = append(lines, title+"  "+alert.Title, alert.Path)
 		if alert.IP != "" {
 			lines = append(lines, "Request IP "+alert.IP+"  HTTP response "+alert.Response)
 		}

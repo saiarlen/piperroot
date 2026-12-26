@@ -234,7 +234,7 @@ func (m *guide) View() tea.View {
 				for _, s := range m.details(width) {
 					line(s)
 				}
-				line(guideQuiet.Render("↑ ↓  Scroll    Esc  Back    q  Exit"))
+				line(guideQuiet.Render("↑↓ Scroll  Esc Back  q Exit"))
 			} else {
 				m.reportView(line, width)
 			}
@@ -266,7 +266,9 @@ func (m *guide) reportView(line func(string), width int) {
 	if m.report.DatabaseLogs != "" {
 		line(m.report.DatabaseLogs)
 	}
-	if m.report.Partial {
+	if m.report.CoverageNote != "" {
+		line(guideAmber.Render(m.report.CoverageNote))
+	} else if m.report.Partial {
 		line(guideAmber.Render("Some checks were incomplete"))
 	}
 	if m.report.Unassigned > 0 {
@@ -294,14 +296,21 @@ func (m *guide) reportView(line func(string), width int) {
 		}
 		line(row)
 	}
-	if m.report.Directory != "" {
+	if m.report.Directory != "" && width >= 56 {
 		line(guideQuiet.Render(filepath.Join(m.report.Directory, "site-report.txt")))
 	}
 	keys := "↑ ↓  Select    Enter  Site details    i  Inventory"
 	if m.report.Directory != "" {
 		keys += "    r  Report files"
 	}
-	line(guideQuiet.Render(keys + "    q  Exit"))
+	keys += "    q  Exit"
+	if ansi.StringWidth(keys) > width {
+		keys = "↑↓ Select  Enter i Info q Exit"
+		if m.report.Directory != "" {
+			keys = "↑↓ Select Enter i Info r Files q"
+		}
+	}
+	line(guideQuiet.Render(keys))
 }
 
 func (m *guide) details(width int) []string {
@@ -319,9 +328,13 @@ func (m *guide) details(width int) []string {
 		lines = append(lines, "", "Services and processes")
 		lines = append(lines, m.report.Services...)
 	case "report files":
-		lines = []string{"Saved reports", "", "Website summary", filepath.Join(m.report.Directory, "site-report.txt"),
+		lines = []string{"Saved reports"}
+		if m.report.CoverageNote != "" {
+			lines = append(lines, m.report.CoverageNote)
+		}
+		lines = append(lines, "", "Website summary", filepath.Join(m.report.Directory, "site-report.txt"),
 			"", "Detailed findings", filepath.Join(m.report.Directory, "all-findings.csv"),
-			"", "What was skipped", filepath.Join(m.report.Directory, "investigation-gaps.csv")}
+			"", "What was skipped", filepath.Join(m.report.Directory, "investigation-gaps.csv"))
 	}
 	wrapped := strings.Split(ansi.Wrap(strings.Join(lines, "\n"), width, ""), "\n")
 	rows := max(1, m.height-6)

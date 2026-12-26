@@ -79,10 +79,42 @@ var levels = []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFORMATIONAL"}
 type tally struct{ count, priority int }
 
 type reportRows struct {
-	findings  func(context.Context, func(tl.Finding) error) error
-	timeline  func(context.Context, func(tl.Finding) error) error
-	coverage  func(context.Context, bool, func(analysis.Coverage) error) error
-	databases func(context.Context) (map[string]int, error)
+	findings   func(context.Context, func(tl.Finding) error) error
+	timeline   func(context.Context, func(tl.Finding) error) error
+	coverage   func(context.Context, bool, func(analysis.Coverage) error) error
+	siteTotals func(context.Context) (siteTotals, error)
+}
+
+type siteTotals struct {
+	databases map[string]int
+	requests  map[string]RequestOutcomes
+}
+
+// Direct request findings are saved with the event's batch. Group by event in
+// the index so a report only needs to retain counters for each site.
+func requestCounts(ctx context.Context, db *sql.DB, after int64) (map[string]RequestOutcomes, error) {
+	rows, err := db.QueryContext(ctx, `
+SELECT COALESCE(json_extract(e.body,'$.Fields.site'),''), e.status
+FROM findings f JOIN events e ON e.id=f.event
+WHERE e.id>? AND e.module='web' AND f.rule IN ('WEB.union','WEB.blind','WEB.sql','WEB.injection')
+GROUP BY e.id`, after)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]RequestOutcomes)
+	for rows.Next() {
+		var site, status string
+		if err := rows.Scan(&site, &status); err != nil {
+			return nil, err
+		}
+		if site != "" {
+			count := out[site]
+			count.add(status)
+			out[site] = count
+		}
+	}
+	return out, rows.Err()
 }
 
 func databaseCounts(ctx context.Context, db *sql.DB, after int64) (map[string]int, error) {
@@ -108,7 +140,14 @@ func indexedRows(db *sql.DB, reportOnly bool) reportRows {
 		coverage: func(ctx context.Context, gaps bool, emit func(analysis.Coverage) error) error {
 			return analysis.Sources(ctx, db, analysis.Filter{}, gaps, emit)
 		},
-		databases: func(ctx context.Context) (map[string]int, error) { return databaseCounts(ctx, db, 0) },
+		siteTotals: func(ctx context.Context) (siteTotals, error) {
+			databases, err := databaseCounts(ctx, db, 0)
+			if err != nil {
+				return siteTotals{}, err
+			}
+			requests, err := requestCounts(ctx, db, 0)
+			return siteTotals{databases: databases, requests: requests}, err
+		},
 	}
 }
 
