@@ -20,7 +20,7 @@ Local builds use the development version string. The release workflow sets the v
 
 ## Test in isolation
 
-This smoke test requires Docker and a locally available `debian:bookworm-slim` image. It mounts a temporary copy of the binary and creates synthetic evidence inside the container. Reports disappear when the container exits.
+This smoke test requires Docker and a locally available `debian:bookworm-slim` image. It mounts a read-only copy of the binary and checks that a staged scan writes a complete report bundle for one synthetic log. The container and temporary copy are removed when the example finishes.
 
 ```sh
 set -eu
@@ -31,6 +31,7 @@ case "$(uname -m)" in
 esac
 lab=$(mktemp -d /tmp/piperroot-lab.XXXXXXXX)
 lab=$(cd "$lab" && pwd -P)
+trap 'rm -f "$lab/piperroot"; rmdir "$lab"' EXIT
 install -m 755 "dist/piperroot-$arch" "$lab/piperroot"
 docker run --rm --pull never --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges --user 65534:65534 \
@@ -45,10 +46,9 @@ docker run --rm --pull never --network none --read-only --cap-drop ALL \
     set -- /tmp/evidence/*/*.csv
     test "$#" = 15
   '
-printf 'Disposable test files are in %s\n' "$lab"
 ```
 
-The regression suite and its synthetic fixtures are kept in the local workspace. Release builds on GitHub run static checks, check each binary’s version and scan for known dependency vulnerabilities.
+The regression suite and its synthetic fixtures are kept in the local workspace. For guided-scan changes, validate with synthetic site configurations in an isolated container or VM. Check the terminal report, incomplete coverage reasons, and the saved reports when collection stops at a resource limit. GitHub release builds run static checks, verify each binary's version, and scan for known dependency vulnerabilities.
 
 ### Repository inputs
 
@@ -57,12 +57,13 @@ The regression suite and its synthetic fixtures are kept in the local workspace.
 
 ## Release from GitHub
 
-1. In GitHub, open **Releases → Draft a new release**. Choose the target commit or branch containing the workflow. Select or create the tag in the same form, for example `v1.0.0`. No local tag command is needed.
-2. Write the release notes and click **Publish release** when ready. Publishing a release or pre-release starts the workflow. Saving a draft, pushing code or pushing a tag alone leaves it idle.
-3. Follow **Build PiperRoot release assets** in Actions. After both architectures pass their checks, the workflow verifies attestations and attaches `piperroot-amd64`, `piperroot-arm64`, `install.sh`, and `SHA256SUMS` to the release. The installer is pinned to the published tag.
+1. In GitHub, open **Releases → Draft a new release**. Select the branch or commit to ship, then choose or create the version tag in the form.
+2. Write the release notes and click **Publish release** when ready. The workflow starts on the release's published event. [GitHub release events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release)
+3. Follow **Build PiperRoot release assets** in Actions. After both architectures pass their checks, the workflow verifies attestations and attaches `piperroot-amd64`, `piperroot-arm64`, `install.sh`, and `SHA256SUMS`. The attached installer downloads assets from that release tag.
+4. Confirm that all four assets are visible before announcing the release or installing it on a server.
 
 The release tag supplies the binary version. A tag of `v1.0.0` produces `1.0.0`. If a job fails, check the Actions log and the assets already present before retrying. The workflow does not overwrite existing files.
 
 This flow requires a repository that permits adding assets after publication and supports GitHub artifact attestations. [Immutable releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository) require attaching files before publishing.
 
-Before staging changes, inspect `git status --short --untracked-files=all`. Keep raw cases, local settings, credentials, binaries and report bundles outside the source tree. The [ignore rules](../.gitignore) cover common names, but custom output locations can contain other sensitive files.
+Before staging changes, inspect `git status --short --untracked-files=all`. Local binaries and checksums in `dist/` can be regenerated with the build commands. Keep raw cases, private settings, credentials, and report bundles outside the source tree. The [ignore rules](../.gitignore) cover common names, including the local regression suite and fixtures.

@@ -1,22 +1,26 @@
 # PiperRoot
 
-PiperRoot investigates a Linux server from one Go binary. It inventories services and applications, scans selected files and logs, and connects related events in a UTC timeline. Review the results in the terminal or open the 15 CSV reports in the run directory.
+PiperRoot investigates a Linux server from one Go binary. It inventories sites and services, scans selected files and logs, and shows what it found in the terminal. Each Full Scan saves a plain-language site report and 15 CSVs for further review.
 
-It works with or without a hosting panel. For example, on an Ubuntu host serving PHP and Python sites, PiperRoot can use Nginx virtual hosts, application files and listening processes to separate the sites. A shared log or listener may remain unattributed.
+The guided scan discovers sites from Nginx virtual hosts, with or without a hosting panel. It can check Apache logs referenced by those sites and available MySQL or MariaDB logs. A shared log or listener may remain unattributed.
 
-## Start a site scan
+## Install or update
 
-For a release that includes the installer, run this in your Linux SSH terminal.
+When `install.sh` appears in the [latest release assets](https://github.com/saiarlen/piperroot/releases/latest), run this in your Linux SSH terminal.
 
 ```sh
 curl -fsSL https://github.com/saiarlen/piperroot/releases/latest/download/install.sh | sudo sh
 ```
 
-Choose **Dry Scan** to see which Nginx sites and logs are available. Choose **Full Scan** to check their site files, current and rotated logs, and available MySQL or MariaDB logs. The results open in the same terminal. Select a site and press **Enter** for details, **i** for inventory, or **r** for saved report paths.
+The installer selects the Linux binary for your architecture, checks it against the release's `SHA256SUMS`, and installs it at `/opt/piperroot/piperroot`. It opens the scan menu in an interactive terminal. Run the same installer to update an existing installation. Earlier reports stay in their own run directories.
 
-The plain-language report is saved automatically as `site-report.txt`. Its location appears on the results screen. Database access in this flow comes from local logs and discovered configuration hints. Check the database coverage for each site before drawing conclusions from a missing finding.
+## Run a scan
 
-Full Scan saves findings, related activity, service and site inventory, and coverage. It removes its working files when it exits. Use the advanced collection command if you need a raw evidence case.
+To open the scan menu again, run `sudo /opt/piperroot/piperroot`. Press **d** for **Dry Scan** to preview sites and log availability. Press **f** for **Full Scan** to check site files, current and rotated web logs, available MySQL or MariaDB logs, and running processes. Full Scan also starts with **f** from the Dry Scan results.
+
+The Full Scan report opens in the same terminal. Use **↑/↓** to select a site and **Enter** to see request outcomes, coverage gaps, and findings. Press **i** for inventory, **r** for saved report paths, or **q** to exit. `--non-interactive` runs the Full Scan with text progress and saves the same reports.
+
+The guided Full Scan saves findings, related activity, inventory, and coverage. It removes temporary working files after reporting. Use [advanced collection](docs/investigation.md#choose-a-scope) when you need a raw evidence case.
 
 ## Choose the binary manually
 
@@ -31,37 +35,21 @@ The binaries are statically linked. Go is required only to [build from source](d
 
 ## Preview the advanced server-wide scope
 
-Use a private directory outside any website or shared folder. Verify the selected binary against a trusted checksum before running it with elevated privileges. Save it as `piperroot` and make it executable.
+With a verified binary saved as `piperroot` in a private directory, preview the server-wide collection paths and limits.
 
 ```sh
 chmod 700 ./piperroot
 ./piperroot --version
 ./piperroot advanced plan --live --mode full
-sudo ./piperroot
 ```
 
-The advanced plan lists the server-wide paths and configured limits. The default interactive command opens the site scan chooser. Use `advanced collect --live --mode full --output DIR` for a server-wide evidence case or `--non-interactive` to run the guided Full Scan without its terminal interface.
-
-**Keep the entire evidence folder private.** Raw files may contain credentials, personal data and application secrets. Live reads can change access times. PiperRoot does not quarantine files, stop services or repair the host.
-
-### Try it with synthetic evidence
-
-With the Linux binary at `./piperroot`, run this example in an isolated container or VM. It needs no root privileges.
-
-```sh
-lab=$(mktemp -d)
-mkdir "$lab/input"
-printf '%s\n' '{"timestamp":"2026-01-01T00:00:00Z","message":"synthetic app event"}' \
-  > "$lab/input/app.log"
-./piperroot --root "$lab/input" --host lab-web \
-  --output "$lab/evidence" --non-interactive
-```
-
-Read the run path printed after `Reports`.
+Use `advanced collect --live --mode full --output DIR` for a server-wide evidence case. Live reads can change access times. Keep reports and raw cases in a private directory outside website roots and shared folders.
 
 ## Read the results
 
-By default, each scan creates a new `evidence/<run>/` beside the executable. Use `--output` to choose a different private parent for runs. Reopen a run with `./piperroot open /absolute/path/to/run` as the account that owns the evidence.
+Full Scan saves `site-report.txt` and the CSVs under `/opt/piperroot/evidence/<run>/` for the standard installation. Use `--output` to choose a different private directory for runs. To reopen a report, run `sudo /opt/piperroot/piperroot open /absolute/path/to/run` with the directory shown in the scan results.
+
+Start with **Why checks were incomplete** in the site details. The SQL injection summary counts distinct flagged requests in the collected logs and shows their HTTP responses. Database execution or impact requires supporting application or database evidence.
 
 | Question | Reports |
 | --- | --- |
@@ -72,6 +60,4 @@ By default, each scan creates a new `evidence/<run>/` beside the executable. Use
 | Is there evidence of database activity? | `databases.csv`, `suspicious-queries.csv` |
 | Which files or persistence mechanisms need inspection? | `malware.csv`, `file-changes.csv`, `persistence.csv` |
 
-Start with the gaps. A completed run can have `partial collection=true`. A missing path, unreadable file or collection limit can leave evidence unavailable. A suspicious request alone cannot establish successful exploitation.
-
-The [investigation guide](docs/investigation.md) covers collection scope, database visibility, integrity checks and cross-server correlation. The [development guide](docs/development.md) covers builds, isolated testing and the release workflow.
+The [investigation guide](docs/investigation.md) covers collection scope, database visibility, integrity checks, and cross-server correlation. The [development guide](docs/development.md) covers builds, a synthetic Docker smoke test, and the GitHub release workflow.

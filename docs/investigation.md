@@ -4,20 +4,23 @@
 
 ## Choose a scope
 
-The terminal app starts with a choice between Dry Scan and Full Scan. Dry Scan previews Nginx sites and log availability. Full Scan checks configured site logs and site files, standard MySQL or MariaDB logs, and running processes. It can read selected site paths on a separate local `/home` filesystem. Unavailable or unsupported paths appear in the coverage report.
+**Dry Scan** previews Nginx sites and log availability. **Full Scan** checks selected site files, current and rotated request and error logs, available MySQL or MariaDB logs, and running processes. Supported site paths on a separate local `/home` filesystem can be included. Review the site's coverage for unavailable or unsupported paths.
 
-For system-wide collection, use `./piperroot advanced plan --live --mode full` to inspect the paths and `advanced collect --live --mode full --output DIR` to collect them. That workflow includes system locations beyond the site scan.
+For system-wide collection, run `./piperroot advanced plan --live --mode full` to inspect the paths and `sudo ./piperroot advanced collect --live --mode full --output DIR` to acquire an evidence case at a new private path. To analyze that case later, run `advanced analyze --case DIR` against a controlled copy. The system-wide scope includes locations beyond the guided site scan.
 
 | Option | Effect |
 | --- | --- |
-| `--root DIR` | Analyze a staged directory. Omit this option for the live Linux scan. |
+| `--root DIR` | Analyze a staged copy and save a raw case. |
 | `--output DIR` | Store runs in a private directory outside the source tree and web roots. Its parent must exist. |
+| `--non-interactive` | Run a scan with text progress and saved reports from a script or SSH session. |
 | `--host NAME` | Set a distinct host label. Use one per server for cross-server work. |
 | `--timezone ZONE` | Interpret records without an offset, for example `Asia/Kolkata`. The default is UTC. |
 | `--baseline PATH` | Compare against an independent trusted tree, case or checksum manifest. |
-| `--config FILE` | Override settings with a JSON file. Unknown keys cause an error. |
+| `--config FILE` | Use a JSON configuration for an evidence scan outside the guided site workflow. Unknown keys cause an error. |
 
-The [embedded defaults](../configs/default.json) allow 30 minutes for live collection, 500,000 entries, 512 MiB per source and 4 GiB of acquired content. The disk reserve is 1 GiB for evidence collection and 128 MiB for guided scans. A guided Full Scan caps its temporary index at 64 MiB or less, depending on available disk and memory. It saves findings and coverage from each batch, reuses the index for the next records, and combines the batches into one report. If report storage runs short, it marks the scan incomplete and writes reports from the saved batches. The timeline is grouped by batch. Correlation carries up to 256 recent events between batches, so it can miss relationships farther apart. A scan with an explicit baseline uses the whole-case comparison and can return a partial report at the index limit. Sources that exceed the available working space appear in the coverage report.
+The [embedded defaults](../configs/default.json) allow 30 minutes for live collection, 500,000 entries, 512 MiB per source, and 4 GiB of acquired content. The default disk reserve is 1 GiB for evidence collection and 128 MiB for guided scans.
+
+Guided Full Scan caps its temporary index at 64 MiB or less, depending on available disk and memory. It saves findings, request counts, and coverage from each batch and reuses the index. When the report storage limit is reached, the report marks the scan incomplete and shows the results from saved batches. Correlation carries up to 256 recent events between batches and can miss relationships farther apart. A guided scan with an explicit baseline uses whole-case comparison and may return a partial report at the index limit.
 
 Supplying `Paths` replaces the default path list. Use paths relative to the source root. `Exclude` applies to parent directories and archive members. Excluding a member from analysis does not remove its bytes from a captured archive.
 
@@ -25,9 +28,13 @@ For a narrow file-only collection, adapt [the CloudPanel example](../configs/clo
 
 ## Interpret a finding
 
-1. Check `investigation-gaps.csv` for missing sources, unparsed records and assumed times. A default path can be absent simply because the corresponding software is not installed.
-2. In `all-findings.csv`, use the application, rule, source, line and event ID to locate the observation. Review confidence and possible alternative explanations.
-3. Compare the timeline with application, web, SSH and database records. Check that the clock and identifier refer to the same request. A shared address alone is weak evidence.
+Open a site with **Enter**. The report puts critical findings and findings with supporting evidence above routine alerts. Use **Why checks were incomplete** to see whether a file, log, or database statement record was unavailable. An empty optional error log is shown as **Empty**. Hestia-style `.bytes` bandwidth counters configured with the `bytes` format are outside the security-log report.
+
+The SQL injection summary counts distinct recorded requests that matched a SQL injection rule. Several alerts can come from the same request. The report shows forbidden, not found, redirected, successful HTTP responses, and unavailable or other responses. Use application or database statement records to establish whether a request reached the database or affected data.
+
+1. Check `investigation-gaps.csv` for missing sources, unparsed records, and assumed times. A missing default path can mean the corresponding software is absent.
+2. In `all-findings.csv`, use the application, rule, source, line, and event ID to locate the observation. Review confidence and possible alternative explanations.
+3. Compare the timeline with application, web, SSH, and database records. Check that the clock and identifier refer to the same request. A shared address alone is weak evidence.
 4. Check the underlying evidence before acting. Preserve the original run and work on a separate copy.
 
 ### Database visibility
@@ -45,9 +52,9 @@ PostgreSQL change analysis uses supported logical exports. Native physical WAL d
 
 ## Preserve and verify a run
 
-Guided Full Scan saves the site report, findings, related timeline entries, and scan metadata. The `open` command checks the saved report files against the local `.complete` checksum file. Anyone able to replace both the files and their checksums could defeat that check.
+Guided Full Scan saves the site report, findings, related timeline entries, and scan metadata. Reopen it with `./piperroot open /absolute/path/to/run` as the account that owns the evidence. The viewer checks the report files against the local `.complete` checksum file. Keep a separately retained digest where you need to establish integrity against changes to both the reports and their checksums.
 
-Staged and explicitly configured evidence scans also save a `raw/` case. It contains `case.json`, the collected objects, a manifest, and the `analysis/` directory. Keep them together for evidence verification and cross-server correlation.
+Staged and explicitly configured scan runs also save a `raw/` case with `case.json`, collected objects, a manifest, and the completed `analysis/` directory. For a case acquired with `advanced collect`, use the collection output directory itself as the case path. Keep the case and its analysis together for verification and cross-server correlation. Store the entire run privately, as the reports and raw records can contain sensitive data.
 
 Retain SHA-256 digests separately when the evidence is first collected. In a controlled review environment, set `RUN` to the saved run directory, and supply the original digests of `raw/case.json` and `raw/analysis/complete.json` as `CASE_PIN` and `ANALYSIS_PIN`.
 
