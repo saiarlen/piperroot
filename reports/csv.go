@@ -189,7 +189,7 @@ func (b *bundle) write(ctx context.Context, db *sql.DB, s analysis.Summary, inv 
 			b.row("databases", row...)
 		}
 	}
-	err = analysis.Query(ctx, db, analysis.Filter{}, true, func(f tl.Finding) error {
+	err = analysis.Query(ctx, db, analysis.Filter{FindingContext: s.Case.ReportOnly}, true, func(f tl.Finding) error {
 		e := f.Event
 		if e.Module == "filesystem" && e.Line == 0 && e.Action == "inventory" {
 			return nil
@@ -245,7 +245,12 @@ func (b *bundle) write(ctx context.Context, db *sql.DB, s analysis.Summary, inv 
 	b.row("summary", "Acquisition partial", strconv.FormatBool(s.Case.Partial))
 	b.row("summary", "Applications", strconv.Itoa(len(inv.Sites)))
 	b.row("summary", "Services and processes", strconv.Itoa(len(inv.Services)))
-	b.row("summary", "Evidence files", strconv.Itoa(s.Case.Files))
+	if s.Case.ReportOnly {
+		b.row("summary", "Storage", "Findings, related events and scan metadata")
+		b.row("summary", "Sources checked", number(s.Files))
+	} else {
+		b.row("summary", "Evidence files", strconv.Itoa(s.Case.Files))
+	}
 	b.row("summary", "Records", number(s.Records))
 	b.row("summary", "Findings", number(s.Findings))
 	for _, level := range levels {

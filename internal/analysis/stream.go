@@ -106,6 +106,20 @@ func (c *Coverage) observe(e tl.Event) {
 }
 func (o Options) stream(ctx context.Context, a ev.Artifact, out chan<- result, eng d.Engine, loc *time.Location, start time.Time) {
 	c := o.source(a.Path)
+	var f *os.File
+	if a.Deferred {
+		if o.OpenSource == nil || o.Config.Excluded(a.Path) {
+			a.Issue = "live source unavailable for this analysis"
+		} else {
+			var err error
+			f, err = o.OpenSource(ctx, &a)
+			if err != nil {
+				a.Issue = err.Error()
+			} else {
+				defer f.Close()
+			}
+		}
+	}
 	c.collected(a)
 	push := func(r result) bool {
 		if r.event != nil {
@@ -129,7 +143,6 @@ func (o Options) stream(ctx context.Context, a ev.Artifact, out chan<- result, e
 	}
 	p := strings.ToLower(a.Path)
 	base := strings.TrimSuffix(p, ".gz")
-	var f *os.File
 	var head string
 	var reader *bufio.Reader
 	if a.Object != "" {
@@ -140,12 +153,14 @@ func (o Options) stream(ctx context.Context, a ev.Artifact, out chan<- result, e
 			return
 		}
 		defer f.Close()
+	}
+	if f != nil {
 		reader = bufio.NewReaderSize(ev.Reader{Ctx: ctx, R: f}, 65536)
 		b, _ := reader.Peek(512)
 		head = string(b)
 	}
 	meta := tl.Event{Source: a.Path, SHA256: a.SHA256, Module: "filesystem", Action: "inventory", Parsed: true, Fields: map[string]string{"file": d.Safe("/" + a.Path), "mode": fmt.Sprintf("%o", a.Mode), "uid": fmt.Sprint(a.UID), "size": fmt.Sprint(a.Size)}}
-	if a.Kind == "file" && a.Object != "" && a.Issue == "" && a.Size == a.Collected {
+	if a.Kind == "file" && f != nil && a.Issue == "" && a.Size == a.Collected {
 		meta.Fields["copy_status"] = "complete"
 	}
 	if !a.Mod.IsZero() {

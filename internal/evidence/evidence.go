@@ -26,6 +26,7 @@ type Case struct {
 	StagedStorage bool     `json:",omitempty"`
 	Scope         []string `json:",omitempty"`
 	Live          bool     `json:",omitempty"`
+	ReportOnly    bool     `json:",omitempty"`
 	// RecoveryBytes delimits a verified, newline-terminated prefix after an interrupted append.
 	RecoveryBytes                                                                     *int64 `json:",omitempty"`
 	Pin                                                                               string `json:"-"`
@@ -39,6 +40,7 @@ type Case struct {
 }
 type Artifact struct {
 	SkipReason                      string `json:",omitempty"`
+	Deferred                        bool   `json:",omitempty"`
 	Path, Kind, Link, SHA256, Issue string
 	Object                          string
 	Mode                            uint32
@@ -228,7 +230,11 @@ func walk(ctx context.Context, dir string, prefix *int64, fn func(Artifact) erro
 		if !fs.ValidPath(a.Path) || a.Collected < 0 || a.Object != "" && a.Object != fmt.Sprintf("evidence/%09d", n) {
 			return "", fmt.Errorf("invalid manifest entry %d", n)
 		}
-		if a.Object == "" {
+		if a.Deferred {
+			if a.Kind != "file" || a.Object != "" || a.SHA256 != "" || a.Collected != 0 || a.Size < 0 || a.Issue != "" {
+				return "", fmt.Errorf("invalid deferred file at entry %d", n)
+			}
+		} else if a.Object == "" {
 			if a.SHA256 != "" || a.Collected != 0 || ((a.Kind == "file" || a.Kind == "snapshot") && a.Issue == "") {
 				return "", fmt.Errorf("missing object reference at entry %d", n)
 			}
@@ -258,6 +264,9 @@ func Verify(ctx context.Context, dir, pin string, progress Progress) (Case, erro
 	var size int64
 	sum, e := walk(ctx, dir, c.RecoveryBytes, func(a Artifact) error {
 		entries++
+		if a.Deferred && (!c.Live || !c.ReportOnly) {
+			return errors.New("deferred file outside a live report scan")
+		}
 		if a.Issue != "" {
 			issues++
 		}

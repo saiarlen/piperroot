@@ -52,6 +52,9 @@ type acquisition struct {
 	queue           []string
 	nginxTree       nginx.Tree
 	siteConfigBytes int64
+	siteHintBytes   int64
+	deferredBytes   int64
+	deferContent    bool
 	discovered      bool
 	pace, nextBatch time.Time
 	home            *os.File
@@ -211,6 +214,7 @@ func Collect(ctx context.Context, o Options) (ev.Case, error) {
 		return c, e
 	}
 	c = ev.Case{Scope: scope, Live: o.Live, StagedStorage: o.StagedStorage, ID: filepath.Base(out), CollectionID: rand.Text(), Root: root, Version: ev.Version, ExecutableSHA256: digest, Host: o.Host, Operator: o.Operator, Start: time.Now().UTC(), Config: o.Config}
+	c.ReportOnly = o.Sites != nil && o.Sites.ReportOnly
 	c.Warnings = []string{"Selected paths only. Acquisition is non-atomic. Access times may change. No memory acquisition. Services require a separate opt-in."}
 	if o.Live {
 		c.Warnings = append(c.Warnings, fmt.Sprintf("Live limits: %d seconds, %d entries/s in bounded batches, %d MiB/s content, %d bytes reserved", o.Config.LiveSeconds, o.Config.LiveEntriesPerSecond, o.Config.RateMiB, o.Config.Reserve))
@@ -598,7 +602,12 @@ func (a *acquisition) visitPath(p string, fileOnly bool) error {
 		x.SkipReason = "size limit"
 		return skip("Nginx configuration size limit")
 	}
-	if !a.Config.Metadata && (x.Size > a.Config.MaxFile || x.Size > a.Config.MaxTotal-a.data.Bytes) {
+	siteHint := a.Sites != nil && a.Sites.ReportOnly && a.discovered && !a.deferContent
+	if siteHint && (x.Size > 1<<20 || x.Size > 8<<20-a.siteHintBytes) {
+		x.SkipReason = "size limit"
+		return skip("site inventory size limit")
+	}
+	if !a.Config.Metadata && (x.Size > a.Config.MaxFile || x.Size > a.Config.MaxTotal-a.data.Bytes-a.deferredBytes) {
 		x.SkipReason = "size limit"
 		return skip("file or acquisition size limit")
 	}
@@ -616,11 +625,19 @@ func (a *acquisition) visitPath(p string, fileOnly bool) error {
 		x.SkipReason = "metadata only"
 		return skip("metadata only")
 	}
+	if a.deferContent {
+		x.Deferred = true
+		a.deferredBytes += x.Size
+		return a.record(x)
+	}
 	if e = a.copy(&x, io.LimitReader(f, x.Size)); e != nil {
 		return e
 	}
 	if siteConfig {
 		a.siteConfigBytes += x.Collected
+	}
+	if siteHint {
+		a.siteHintBytes += x.Collected
 	}
 	st, e = f.Stat()
 	post, pe := a.root.Lstat(p)
@@ -644,12 +661,19 @@ func (a *acquisition) copy(x *ev.Artifact, r io.Reader) (copyErr error) {
 		return e
 	}
 	defer func() { copyErr = errors.Join(copyErr, f.Close()) }()
+	if err := a.copyContents(x, r, f); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+func (a *acquisition) copyContents(x *ev.Artifact, r io.Reader, dst io.Writer) error {
 	h := sha256.New()
-	w := io.MultiWriter(f, h)
+	w := io.MultiWriter(dst, h)
 	var checkedThrough int64
 	buf := make([]byte, 65536)
 	for {
-		if e = a.ctx.Err(); e != nil {
+		if e := a.ctx.Err(); e != nil {
 			x.Issue = e.Error()
 			break
 		}
@@ -658,11 +682,11 @@ func (a *acquisition) copy(x *ev.Artifact, r io.Reader) (copyErr error) {
 			if x.Collected+int64(n) > checkedThrough {
 				budget := max(int64(n), min(int64(4<<20), x.Size-x.Collected))
 				checkedThrough = x.Collected + budget
-				if e = ev.Space(a.Output, a.Config.Reserve+budget); e != nil {
+				if e := ev.Space(a.Output, a.Config.Reserve+budget); e != nil {
 					return e
 				}
 			}
-			if _, e = w.Write(buf[:n]); e != nil {
+			if _, e := w.Write(buf[:n]); e != nil {
 				return e
 			}
 			x.Collected += int64(n)
@@ -686,7 +710,7 @@ func (a *acquisition) copy(x *ev.Artifact, r io.Reader) (copyErr error) {
 		}
 	}
 	x.SHA256 = fmt.Sprintf("%x", h.Sum(nil))
-	return f.Sync()
+	return nil
 }
 
 func (a *acquisition) restricted(p string) string {

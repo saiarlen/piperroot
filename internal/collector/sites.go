@@ -16,8 +16,12 @@ import (
 )
 
 type SiteScan struct {
-	Dry     bool
-	Preview func([]*discovery.Site, []FileCheck)
+	Dry, ReportOnly bool
+	Preview         func([]*discovery.Site, []FileCheck)
+}
+
+var siteDatabaseLogs = []string{
+	"var/log/mysql", "var/log/mariadb", "var/log/mysql.log", "var/log/mysqld.log", "var/log/mariadb.log",
 }
 
 func (a *acquisition) open(name string, directory bool) (*os.File, error) {
@@ -87,9 +91,6 @@ func (a *acquisition) collectSites() error {
 		a.data.Partial = true
 	}
 	a.discovered = true
-	dbLogs := []string{
-		"var/log/mysql", "var/log/mariadb", "var/log/mysql.log", "var/log/mysqld.log", "var/log/mariadb.log",
-	}
 	var checks []FileCheck
 	checked := make(map[string]bool)
 	for _, site := range sites {
@@ -106,7 +107,7 @@ func (a *acquisition) collectSites() error {
 			checks = append(checks, a.checkSiteFile(name))
 		}
 	}
-	for _, name := range dbLogs {
+	for _, name := range siteDatabaseLogs {
 		if info, err := a.root.Lstat(name); err == nil {
 			if info.IsDir() {
 				status := "unavailable"
@@ -153,9 +154,13 @@ func (a *acquisition) collectSites() error {
 				}
 			}
 		}
-		if a.Sites.Dry {
-			continue
-		}
+	}
+	if a.Sites.Dry {
+		return nil
+	}
+	a.deferContent = a.Sites.ReportOnly
+	for _, site := range sites {
+		a.stage = "Checking " + site.Name
 		for _, log := range site.Logs {
 			name := strings.TrimPrefix(log, "/")
 			if autoLog(name) {
@@ -170,11 +175,8 @@ func (a *acquisition) collectSites() error {
 			}
 		}
 	}
-	if a.Sites.Dry {
-		return nil
-	}
 	a.stage = "Checking database logs"
-	for _, name := range dbLogs {
+	for _, name := range siteDatabaseLogs {
 		if _, err := a.root.Lstat(name); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}

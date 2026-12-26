@@ -54,12 +54,13 @@ func (o Options) source(p string) Coverage {
 
 func (c *Coverage) collected(a ev.Artifact) {
 	c.Collected = a.Collected
+	content := a.Object != "" || a.Deferred && a.Issue == ""
 	switch {
-	case a.Object != "" && (a.Issue != "" || a.Collected != a.Size):
+	case content && (a.Issue != "" || a.Collected != a.Size):
 		c.Collection = "partial"
-	case a.Object != "" && a.Collected == 0:
+	case content && a.Collected == 0:
 		c.Collection = "empty"
-	case a.Object != "":
+	case content:
 		c.Collection = "captured"
 	case a.Issue == "":
 		c.Collection = "metadata"

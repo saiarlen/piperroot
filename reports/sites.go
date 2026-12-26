@@ -164,7 +164,7 @@ func BuildSiteReport(ctx context.Context, db *sql.DB, s analysis.Summary, inv *d
 	for i := range report.Sites {
 		site := &report.Sites[i]
 		if fileCount[site.Name] > 0 {
-			site.Files = fmt.Sprintf("%d site files collected", fileCount[site.Name])
+			site.Files = fmt.Sprintf("%d site files checked", fileCount[site.Name])
 			if fileGaps[site.Name] {
 				site.Files += " with gaps"
 			}

@@ -92,8 +92,7 @@ func destination(o Options) (string, error) {
 	return dir, nil
 }
 
-func Run(ctx context.Context, o Options) (string, analysis.Summary, error) {
-	var result analysis.Summary
+func Run(ctx context.Context, o Options) (reportDir string, result analysis.Summary, runErr error) {
 	c := configs.Default()
 	c.Mode = "full"
 	if o.Config != "" {
@@ -108,6 +107,7 @@ func Run(ctx context.Context, o Options) (string, analysis.Summary, error) {
 		return "", result, err
 	}
 	live := o.Root == ""
+	reportOnly := live && o.Guided && !o.Dry
 	if o.Dry && (!o.Guided || !live) {
 		return "", result, errors.New("dry scan is for automatic live site discovery")
 	}
@@ -121,6 +121,13 @@ func Run(ctx context.Context, o Options) (string, analysis.Summary, error) {
 		if err := liveBudget(&c); err != nil {
 			return "", result, err
 		}
+	}
+	if live && o.Guided {
+		c.Reserve = 128 << 20
+	}
+	if reportOnly {
+		// One worker keeps at most one source snapshot in the workspace.
+		c.Workers = 1
 	}
 	var parent string
 	var err error
@@ -150,11 +157,26 @@ func Run(ctx context.Context, o Options) (string, analysis.Summary, error) {
 		o.Progress = func(string, int64, int64, int64) {}
 	}
 	raw := filepath.Join(run, "raw")
+	if reportOnly {
+		work, err := os.MkdirTemp(parent, ".scan-")
+		if err != nil {
+			return "", result, errors.Join(err, os.Remove(run))
+		}
+		raw = filepath.Join(work, "raw")
+		defer func() {
+			if err := os.RemoveAll(work); err != nil {
+				runErr = errors.Join(runErr, fmt.Errorf("could not remove the private scan workspace: %w", err))
+			}
+			if runErr != nil && os.Remove(run) == nil {
+				reportDir = ""
+			}
+		}()
+	}
 	o.Progress("Acquire", 0, 0, 0)
 	collect := collector.Options{Root: o.Root, Live: live, Output: raw, Host: o.Host, Config: c, PrivateOutput: parent, Progress: o.Progress}
 	checks := make(map[string]string)
 	if live && o.Guided {
-		collect.Sites = &collector.SiteScan{Dry: o.Dry, Preview: func(sites []*discovery.Site, files []collector.FileCheck) {
+		collect.Sites = &collector.SiteScan{Dry: o.Dry, ReportOnly: reportOnly, Preview: func(sites []*discovery.Site, files []collector.FileCheck) {
 			for _, f := range files {
 				checks[f.Path] = f.Status
 			}
@@ -207,6 +229,14 @@ func Run(ctx context.Context, o Options) (string, analysis.Summary, error) {
 		o.Progress(stage, files, records, size)
 	}
 	opts := analysis.Options{Dir: raw, Run: "analysis", Config: c, Pin: pin, Baseline: o.Baseline, Progress: progress}
+	if reportOnly {
+		reader, err := collector.NewSiteReader(raw, c, collected.Start)
+		if err != nil {
+			return run, result, err
+		}
+		defer reader.Close()
+		opts.OpenSource = reader.Open
+	}
 	if len(c.SourceScopes) == 0 {
 		opts.Application = inv.SiteFor
 	}

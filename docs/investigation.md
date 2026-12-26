@@ -17,7 +17,7 @@ For system-wide collection, use `./piperroot advanced plan --live --mode full` t
 | `--baseline PATH` | Compare against an independent trusted tree, case or checksum manifest. |
 | `--config FILE` | Override settings with a JSON file. Unknown keys cause an error. |
 
-The [embedded defaults](../configs/default.json) allow 30 minutes for live collection, 500,000 entries, 512 MiB per source and 4 GiB of acquired content. The disk reserve is 1 GiB. Budget additional space for indexes and reports. The live scanner can reduce parallelism and read rates under load.
+The [embedded defaults](../configs/default.json) allow 30 minutes for live collection, 500,000 entries, 512 MiB per source and 4 GiB of acquired content. The disk reserve is 1 GiB for evidence collection and 128 MiB for guided scans. A guided Full Scan uses a temporary index and checks one source at a time. A source that exceeds the available working space appears in the coverage report. The live scanner can reduce parallelism and read rates under load.
 
 Supplying `Paths` replaces the default path list. Use paths relative to the source root. `Exclude` applies to parent directories and archive members. Excluding a member from analysis does not remove its bytes from a captured archive.
 
@@ -45,7 +45,9 @@ PostgreSQL change analysis uses supported logical exports. Native physical WAL d
 
 ## Preserve and verify a run
 
-The run directory contains the CSVs, a hidden `.complete` checksum file and a `raw/` case. The case includes `case.json`, the collected objects, a manifest and the `analysis/` directory. Keep them together. The `open` command checks the CSVs against the local checksum file. Anyone able to replace both the files and their checksums could defeat that check.
+Guided Full Scan saves the site report, findings, related timeline entries, and scan metadata. The `open` command checks the saved report files against the local `.complete` checksum file. Anyone able to replace both the files and their checksums could defeat that check.
+
+Staged and explicitly configured evidence scans also save a `raw/` case. It contains `case.json`, the collected objects, a manifest, and the `analysis/` directory. Keep them together for evidence verification and cross-server correlation.
 
 Retain SHA-256 digests separately when the evidence is first collected. In a controlled review environment, set `RUN` to the saved run directory, and supply the original digests of `raw/case.json` and `raw/analysis/complete.json` as `CASE_PIN` and `ANALYSIS_PIN`.
 

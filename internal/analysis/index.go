@@ -29,6 +29,7 @@ const DB = "investigation.sqlite"
 
 type Options struct {
 	Application                    func(tl.Event) string
+	OpenSource                     func(context.Context, *ev.Artifact) (*os.File, error)
 	BaselinePin                    string
 	formats                        nginx.Discovery
 	SQLite                         bool
@@ -185,6 +186,9 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 		return s, e
 	}
 	s.Case = c
+	if c.ReportOnly != (o.OpenSource != nil) || (c.ReportOnly && (!c.Live || o.Config.Workers != 1)) {
+		return s, errors.New("live report sources require a single active scan worker")
+	}
 	if len(c.Config.SourceScopes) > 0 && !maps.Equal(c.Config.SourceScopes, o.Config.SourceScopes) {
 		return s, errors.New("analysis must retain the recorded source correlation scopes")
 	}
@@ -457,6 +461,9 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 		switch {
 		case v.artifact != nil:
 			a := v.artifact
+			if a.Deferred && a.Issue != "" {
+				s.Case.Partial = true
+			}
 			raw, _ := json.Marshal(a)
 			_, e = tx.ExecContext(ctx, "INSERT INTO inventory VALUES(?,?)", a.Path, string(raw))
 		case v.cov != nil:

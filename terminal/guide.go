@@ -114,7 +114,7 @@ func (m *guide) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cancel = nil
 		m.screen, m.err = "report", v.err
 		if v.err != nil && v.dir != "" {
-			m.err = fmt.Errorf("%w. Partial evidence saved in %s", v.err, v.dir)
+			m.err = fmt.Errorf("%w. Partial results saved in %s", v.err, v.dir)
 		}
 	case tea.KeyPressMsg:
 		key := v.String()
@@ -199,7 +199,7 @@ func (m *guide) View() tea.View {
 		case "menu":
 			line("Choose a scan")
 			line("")
-			choices := []string{"Dry Scan   Preview sites and log coverage", "Full Scan  Check sites, logs and database evidence"}
+			choices := []string{"Dry Scan   Preview sites and log coverage", "Full Scan  Check sites and logs, then save findings"}
 			for i, choice := range choices {
 				if i == m.index {
 					choice = guideSelection.Render("› " + choice)
@@ -212,8 +212,8 @@ func (m *guide) View() tea.View {
 			line(guideQuiet.Render("↑ ↓  Select    Enter  Start    q  Exit"))
 		case "running":
 			line(guideBlue.Render(d.Clean(m.progress.stage)))
-			if m.progress.stage == "Acquire" || m.progress.stage == "Checking site files" {
-				line(fmt.Sprintf("%d evidence files collected", m.progress.files))
+			if m.progress.stage == "Checking site files" {
+				line(fmt.Sprintf("%d paths identified", m.progress.records))
 			} else if m.progress.stage == "Analyze" || strings.HasPrefix(m.progress.stage, "Index") {
 				line(fmt.Sprintf("%d records examined", m.progress.records))
 			}

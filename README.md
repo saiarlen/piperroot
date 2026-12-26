@@ -16,6 +16,8 @@ Choose **Dry Scan** to see which Nginx sites and logs are available. Choose **Fu
 
 The plain-language report is saved automatically as `site-report.txt`. Its location appears on the results screen. Database access in this flow comes from local logs and discovered configuration hints. Check the database coverage for each site before drawing conclusions from a missing finding.
 
+Full Scan saves findings, related activity, service and site inventory, and coverage. It removes its working files when it exits. Use the advanced collection command if you need a raw evidence case.
+
 ## Choose the binary manually
 
 Run `uname -m` on the target host.

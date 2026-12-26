@@ -14,6 +14,7 @@ import (
 
 type Filter struct {
 	PriorityOrder                                                                 bool
+	FindingContext                                                                bool
 	Severity, Category, IP, User, File, App, Host, From, To, Search, Module, Rule string
 	ID, Event                                                                     int64
 	Limit, Offset                                                                 int
@@ -28,6 +29,9 @@ func Query(ctx context.Context, db *sql.DB, f Filter, timeline bool, fn func(tl.
 		sel = "SELECT 0,'{}','[]',e.body FROM events e"
 		if f.Category != "" || f.Severity != "" || f.Rule != "" || f.ID > 0 {
 			sel += " JOIN findings f ON e.id=f.event"
+		}
+		if f.FindingContext {
+			where = append(where, "e.id IN (SELECT event FROM findings UNION SELECT CAST(j.value AS INTEGER) FROM findings, json_each(findings.related) j)")
 		}
 	}
 	if f.ID > 0 {
