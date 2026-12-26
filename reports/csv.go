@@ -78,17 +78,51 @@ var levels = []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFORMATIONAL"}
 
 type tally struct{ count, priority int }
 
+type reportRows struct {
+	findings  func(context.Context, func(tl.Finding) error) error
+	timeline  func(context.Context, func(tl.Finding) error) error
+	coverage  func(context.Context, bool, func(analysis.Coverage) error) error
+	databases func(context.Context) (map[string]int, error)
+}
+
+func databaseCounts(ctx context.Context, db *sql.DB, after int64) (map[string]int, error) {
+	counts := make(map[string]int)
+	err := analysis.Query(ctx, db, analysis.Filter{Module: "database", AfterEvent: after}, true, func(f tl.Finding) error {
+		e := f.Event
+		if e.Parsed && e.Fields["engine"] != "" && e.Fields["statement_count"] != "" && e.Fields["parse_warning"] == "" {
+			counts[e.Fields["site"]]++
+		}
+		return nil
+	})
+	return counts, err
+}
+
+func indexedRows(db *sql.DB, reportOnly bool) reportRows {
+	return reportRows{
+		findings: func(ctx context.Context, emit func(tl.Finding) error) error {
+			return analysis.Query(ctx, db, analysis.Filter{PriorityOrder: true}, false, emit)
+		},
+		timeline: func(ctx context.Context, emit func(tl.Finding) error) error {
+			return analysis.Query(ctx, db, analysis.Filter{FindingContext: reportOnly}, true, emit)
+		},
+		coverage: func(ctx context.Context, gaps bool, emit func(analysis.Coverage) error) error {
+			return analysis.Sources(ctx, db, analysis.Filter{}, gaps, emit)
+		},
+		databases: func(ctx context.Context) (map[string]int, error) { return databaseCounts(ctx, db, 0) },
+	}
+}
+
 func Export(ctx context.Context, dir string, db *sql.DB, s analysis.Summary, inv *discovery.Inventory) (err error) {
-	return export(ctx, dir, db, s, inv, nil)
+	return export(ctx, dir, indexedRows(db, s.Case.ReportOnly), s, inv, nil)
 }
 
 func ExportWithSites(ctx context.Context, dir string, db *sql.DB, s analysis.Summary, inv *discovery.Inventory, report SiteReport) error {
-	return export(ctx, dir, db, s, inv, &report)
+	return export(ctx, dir, indexedRows(db, s.Case.ReportOnly), s, inv, &report)
 }
 
-func export(ctx context.Context, dir string, db *sql.DB, s analysis.Summary, inv *discovery.Inventory, report *SiteReport) (err error) {
+func export(ctx context.Context, dir string, rows reportRows, s analysis.Summary, inv *discovery.Inventory, report *SiteReport) (err error) {
 	b := bundle{dir: dir, tables: make(map[string]table), reserve: s.Settings.Reserve}
-	if err = errors.Join(b.write(ctx, db, s, inv), b.close(), ctx.Err()); err != nil {
+	if err = errors.Join(b.write(ctx, rows, s, inv), b.close(), ctx.Err()); err != nil {
 		return err
 	}
 	sums := make(map[string]string, len(b.tables))
@@ -122,7 +156,7 @@ func export(ctx context.Context, dir string, db *sql.DB, s analysis.Summary, inv
 	return ev.Save(filepath.Join(dir, ".complete"), sums)
 }
 
-func (b *bundle) write(ctx context.Context, db *sql.DB, s analysis.Summary, inv *discovery.Inventory) (err error) {
+func (b *bundle) write(ctx context.Context, rows reportRows, s analysis.Summary, inv *discovery.Inventory) (err error) {
 	for _, name := range []string{"all-findings", "critical-findings", "malware", "suspicious-queries", "file-changes", "persistence"} {
 		b.row(name, "Severity", "Finding", "Application", "Time UTC", "Source", "Line", "Rule", "Status", "Confidence", "IP", "Account", "Next step", "Alternative", "Event", "Related events", "SHA256", "Finding ID")
 	}
@@ -138,7 +172,7 @@ func (b *bundle) write(ctx context.Context, db *sql.DB, s analysis.Summary, inv 
 		b.row("services", d.Safe(p.Name), state, p.PID, join(p.Listeners), d.Safe(site), d.Safe(p.Unit), d.Safe(p.Executable), d.Safe(p.Directory), p.Database())
 	}
 	totals := map[string]tally{}
-	err = analysis.Query(ctx, db, analysis.Filter{PriorityOrder: true}, false, func(f tl.Finding) error {
+	err = rows.findings(ctx, func(f tl.Finding) error {
 		e, r := f.Event, f.Rule
 		site := e.Fields["site"]
 		t := totals[site]
@@ -189,7 +223,7 @@ func (b *bundle) write(ctx context.Context, db *sql.DB, s analysis.Summary, inv 
 			b.row("databases", row...)
 		}
 	}
-	err = analysis.Query(ctx, db, analysis.Filter{FindingContext: s.Case.ReportOnly}, true, func(f tl.Finding) error {
+	err = rows.timeline(ctx, func(f tl.Finding) error {
 		e := f.Event
 		if e.Module == "filesystem" && e.Line == 0 && e.Action == "inventory" {
 			return nil
@@ -227,7 +261,7 @@ func (b *bundle) write(ctx context.Context, db *sql.DB, s analysis.Summary, inv 
 			b.row("investigation-gaps", m.Module, m.Status, m.Module, "", "", "", "", "")
 		}
 	}
-	err = analysis.Sources(ctx, db, analysis.Filter{}, true, func(c analysis.Coverage) error {
+	err = rows.coverage(ctx, true, func(c analysis.Coverage) error {
 		issue := c.Issue
 		if c.Collection == "missing" && s.Case.Live && len(s.Case.Config.Paths) == 0 && slices.Contains(s.Case.Scope, c.Path) {
 			issue = "Default scan path absent. " + issue
@@ -251,6 +285,7 @@ func (b *bundle) write(ctx context.Context, db *sql.DB, s analysis.Summary, inv 
 		b.row("summary", "Temporary index bytes", number(s.IndexBytes))
 		b.row("summary", "Temporary index limit bytes", number(s.Settings.MaxIndex))
 		b.row("summary", "Temporary index limit reached", strconv.FormatBool(s.IndexLimited))
+		b.row("summary", "Saved index batches", strconv.Itoa(s.IndexBatches))
 	} else {
 		b.row("summary", "Evidence files", strconv.Itoa(s.Case.Files))
 	}

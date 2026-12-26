@@ -229,6 +229,7 @@ func Run(ctx context.Context, o Options) (reportDir string, result analysis.Summ
 		o.Progress(stage, files, records, size)
 	}
 	opts := analysis.Options{Dir: raw, Run: "analysis", Config: c, Pin: pin, Baseline: o.Baseline, Progress: progress}
+	var journal *reports.BatchJournal
 	if reportOnly {
 		free, err := ev.FreeBytes(raw)
 		if err != nil {
@@ -247,6 +248,14 @@ func Run(ctx context.Context, o Options) (reportDir string, result analysis.Summ
 		}
 		defer reader.Close()
 		opts.OpenSource = reader.Open
+		if o.Baseline == "" {
+			journal, err = reports.NewBatchJournal(run, c.Reserve)
+			if err != nil {
+				return run, result, err
+			}
+			defer journal.Close()
+			opts.SaveBatch = journal.Save
+		}
 	}
 	if len(c.SourceScopes) == 0 {
 		opts.Application = inv.SiteFor
@@ -256,6 +265,16 @@ func Run(ctx context.Context, o Options) (reportDir string, result analysis.Summ
 		return run, result, err
 	}
 	o.Progress("Write reports", result.Files, result.Records, result.Expanded)
+	if journal != nil {
+		report, err := journal.Finish(ctx, result, inv)
+		if err != nil {
+			return run, result, err
+		}
+		if o.Sites != nil {
+			o.Sites(report)
+		}
+		return run, result, nil
+	}
 	db, _, err := analysis.ReadPinned(ctx, raw, "analysis", pin, result.AnalysisPin)
 	if err != nil {
 		return run, result, err

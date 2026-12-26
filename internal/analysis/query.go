@@ -16,7 +16,7 @@ type Filter struct {
 	PriorityOrder                                                                 bool
 	FindingContext                                                                bool
 	Severity, Category, IP, User, File, App, Host, From, To, Search, Module, Rule string
-	ID, Event                                                                     int64
+	ID, Event, AfterEvent                                                         int64
 	Limit, Offset                                                                 int
 }
 
@@ -39,6 +39,9 @@ func Query(ctx context.Context, db *sql.DB, f Filter, timeline bool, fn func(tl.
 	}
 	if f.Event > 0 {
 		push("e.id=?", f.Event)
+	}
+	if f.AfterEvent > 0 {
+		push("e.id>?", f.AfterEvent)
 	}
 	if f.Severity != "" {
 		push("f.severity=?", strings.ToUpper(f.Severity))

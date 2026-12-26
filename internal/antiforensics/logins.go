@@ -9,7 +9,7 @@ import (
 // Require a single wtmp source with dated sessions on both sides of an
 // explicit SSH timestamp. A recorded authentication need not open a TTY.
 func CheckLogins(ctx context.Context, tx *sql.Tx, add func(int64, d.Rule, ...int64) error) error {
-	if _, err := tx.ExecContext(ctx, `CREATE INDEX wtmp_lookup ON events(scope,username,sec,ip) WHERE action='wtmp.session'`); err != nil {
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS wtmp_lookup ON events(scope,username,sec,ip) WHERE action='wtmp.session'`); err != nil {
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `

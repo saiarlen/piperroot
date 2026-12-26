@@ -101,6 +101,10 @@ func NewSiteReport(inv *discovery.Inventory, dry bool, checks map[string]string)
 }
 
 func BuildSiteReport(ctx context.Context, db *sql.DB, s analysis.Summary, inv *discovery.Inventory, dir string) (SiteReport, error) {
+	return buildSiteReport(ctx, indexedRows(db, s.Case.ReportOnly), s, inv, dir)
+}
+
+func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, inv *discovery.Inventory, dir string) (SiteReport, error) {
 	report := NewSiteReport(inv, false, nil)
 	report.Directory, report.Partial = dir, s.Case.Partial
 	byName := make(map[string]*Website, len(report.Sites))
@@ -124,7 +128,7 @@ func BuildSiteReport(ctx context.Context, db *sql.DB, s analysis.Summary, inv *d
 	fileCount := make(map[string]int)
 	fileGaps := make(map[string]bool)
 	dbRecords := 0
-	err := analysis.Sources(ctx, db, analysis.Filter{}, false, func(c analysis.Coverage) error {
+	err := rows.coverage(ctx, false, func(c analysis.Coverage) error {
 		if _, ok := coverage[c.Path]; ok {
 			coverage[c.Path] = c
 		}
@@ -197,14 +201,7 @@ func BuildSiteReport(ctx context.Context, db *sql.DB, s analysis.Summary, inv *d
 			site.Result = "Check incomplete"
 		}
 	}
-	dbBySite := make(map[string]int)
-	err = analysis.Query(ctx, db, analysis.Filter{Module: "database"}, true, func(f tl.Finding) error {
-		e := f.Event
-		if e.Parsed && e.Fields["engine"] != "" && e.Fields["statement_count"] != "" && e.Fields["parse_warning"] == "" {
-			dbBySite[e.Fields["site"]]++
-		}
-		return nil
-	})
+	dbBySite, err := rows.databases(ctx)
 	if err != nil {
 		return report, err
 	}
@@ -216,7 +213,7 @@ func BuildSiteReport(ctx context.Context, db *sql.DB, s analysis.Summary, inv *d
 			site.Database += " / No statement records linked"
 		}
 	}
-	err = analysis.Query(ctx, db, analysis.Filter{PriorityOrder: true}, false, func(f tl.Finding) error {
+	err = rows.findings(ctx, func(f tl.Finding) error {
 		r, e := f.Rule, f.Event
 		if r.Status == d.Insufficient || (r.Severity != "HIGH" && r.Severity != "CRITICAL" && r.Status != d.Attempt) {
 			return nil

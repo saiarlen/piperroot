@@ -31,6 +31,7 @@ const DB = "investigation.sqlite"
 type Options struct {
 	Application                    func(tl.Event) string
 	OpenSource                     func(context.Context, *ev.Artifact) (*os.File, error)
+	SaveBatch                      func(context.Context, *sql.DB, ReportBatch) error
 	BaselinePin                    string
 	formats                        nginx.Discovery
 	SQLite                         bool
@@ -52,6 +53,7 @@ type Summary struct {
 	AnalyzerVersion                                                           string
 	IndexBytes                                                                int64
 	IndexLimited                                                              bool `json:",omitempty"`
+	IndexBatches                                                              int  `json:",omitempty"`
 	ArchiveMembers                                                            int
 	Engines                                                                   map[string]int
 	AuditMarkers                                                              map[string]int
@@ -64,6 +66,11 @@ type Summary struct {
 	Modules, Levels                                                           map[string]int
 	Warnings                                                                  []string
 	Baseline                                                                  string
+}
+
+type ReportBatch struct {
+	AfterEvent, KeepAfter    int64
+	Records, Files, Findings int64
 }
 
 const schema = `
@@ -146,9 +153,12 @@ func ReadPinned(ctx context.Context, dir, run, pin, analysisPin string) (*sql.DB
 }
 
 func indexStorageLimit(err error) bool {
+	return errors.Is(err, ev.ErrSpaceReserve) || indexFull(err)
+}
+
+func indexFull(err error) bool {
 	var sqliteErr *sqlite.Error
-	return errors.Is(err, ev.ErrSpaceReserve) ||
-		errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == sqlite3.SQLITE_FULL
+	return errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == sqlite3.SQLITE_FULL
 }
 
 // The prefix is outside the raw request ID alphabet.
@@ -202,6 +212,10 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 	s.Case = c
 	if c.ReportOnly != (o.OpenSource != nil) || (c.ReportOnly && (!c.Live || o.Config.Workers != 1)) {
 		return s, errors.New("live report sources require a single active scan worker")
+	}
+	rolling := o.SaveBatch != nil
+	if rolling && (!c.ReportOnly || o.Baseline != "") {
+		return s, errors.New("rolling batches require a guided scan without a baseline")
 	}
 	if len(c.Config.SourceScopes) > 0 && !maps.Equal(c.Config.SourceScopes, o.Config.SourceScopes) {
 		return s, errors.New("analysis must retain the recorded source correlation scopes")
@@ -307,8 +321,10 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 			tx.Rollback()
 		}
 	}()
-	if e = begin(); e != nil {
-		return s, e
+	if !rolling {
+		if e = begin(); e != nil {
+			return s, e
+		}
 	}
 	add := func(id int64, r d.Rule, related ...int64) error {
 		s.Findings++
@@ -555,18 +571,23 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 	committedFindings := s.Findings
 	committedLevels := maps.Clone(s.Levels)
 	committedLinks := *s.LocalLinks
+	committedEvent := next
 	checkpoint := func() {
 		committedFindings, committedLevels, committedLinks = s.Findings, maps.Clone(s.Levels), *s.LocalLinks
+		committedEvent = next
+	}
+	rollback := func() {
+		if tx != nil {
+			tx.Rollback()
+			tx = nil
+		}
+		next, s.Findings, s.Levels, *s.LocalLinks = committedEvent, committedFindings, maps.Clone(committedLevels), committedLinks
 	}
 	storageCutoff := func(err error, phase string) bool {
 		if !c.ReportOnly || !indexStorageLimit(err) {
 			return false
 		}
-		if tx != nil {
-			tx.Rollback()
-			tx = nil
-		}
-		s.Findings, s.Levels, *s.LocalLinks = committedFindings, committedLevels, committedLinks
+		rollback()
 		s.Case.Partial, s.IndexLimited = true, true
 		s.Warnings = append(s.Warnings, fmt.Sprintf(
 			"Temporary index storage limit reached during %s after %d records. Findings and metadata from completed batches were saved.",
@@ -574,40 +595,146 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 		return true
 	}
 	var batch []result
-	commitBatch := func() error {
+	commitBatch := func(items []result) error {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
 		tx = nil
-		for _, v := range batch {
+		for _, v := range items {
 			count(v)
 		}
-		clear(batch)
-		batch = batch[:0]
 		checkpoint()
 		return nil
+	}
+	var exportedEvent, exportedCoverage int64
+	var batchOutputErr error
+	correlationLimited := false
+	hasUnexported := func() bool {
+		return next > exportedEvent || s.Files+int64(s.ArchiveMembers) > exportedCoverage
+	}
+	saveIndex := func(reuse bool) error {
+		if !s.IndexLimited && next > exportedEvent {
+			if err := begin(); err != nil {
+				return err
+			}
+			err := correlateIndex(ctx, tx, o.Config, &s, add, exportedEvent)
+			if err == nil {
+				err = tx.Commit()
+				tx = nil
+			}
+			if err != nil {
+				if !indexStorageLimit(err) {
+					return err
+				}
+				rollback()
+				s.Case.Partial = true
+				if !correlationLimited {
+					s.Warnings = append(s.Warnings, "Some batch correlation reached the temporary index limit. Direct findings were kept.")
+					correlationLimited = true
+				}
+			} else {
+				checkpoint()
+			}
+		}
+		keepAfter := max(int64(0), next-reportLookback)
+		meta := ReportBatch{AfterEvent: exportedEvent, KeepAfter: keepAfter, Records: s.Records, Files: s.Files, Findings: s.Findings}
+		if err := o.SaveBatch(ctx, db, meta); err != nil {
+			batchOutputErr = err
+			return err
+		}
+		s.IndexBatches++
+		exportedEvent, exportedCoverage = next, s.Files+int64(s.ArchiveMembers)
+		if !reuse {
+			return nil
+		}
+		if err := reuseIndex(ctx, db, keepAfter); err != nil {
+			return err
+		}
+		pages, err := indexPages(ctx, db)
+		if err != nil {
+			return err
+		}
+		if pages > capPages/4 {
+			// An unusually large lookback must leave room for the next batch.
+			return reuseIndex(ctx, db, next)
+		}
+		return nil
+	}
+	tryBatch := func(items []result) error {
+		if err := begin(); err != nil {
+			return err
+		}
+		for _, v := range items {
+			if err := write(v); err != nil {
+				return err
+			}
+		}
+		return commitBatch(items)
+	}
+	var indexBatch func([]result) error
+	indexBatch = func(items []result) error {
+		err := tryBatch(items)
+		if err != nil && indexFull(err) {
+			rollback()
+			if hasUnexported() {
+				if err := saveIndex(true); err != nil {
+					return err
+				}
+				err = tryBatch(items)
+			}
+			if err != nil && indexFull(err) && len(items) > 1 {
+				rollback()
+				mid := len(items) / 2
+				if err := indexBatch(items[:mid]); err != nil {
+					return err
+				}
+				return indexBatch(items[mid:])
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if err := ev.Space(dir, o.Config.Reserve); err != nil {
+			return err
+		}
+		pages, err := indexPages(ctx, db)
+		if err == nil && pages >= capPages/2 {
+			err = saveIndex(true)
+		}
+		return err
 	}
 	for v := range out {
 		if e != nil || s.IndexLimited {
 			continue
 		}
-		e = write(v)
-		if e == nil && !c.ReportOnly {
-			count(v)
-		} else if e == nil {
+		if rolling {
 			batch = append(batch, v)
 			if len(batch) == 128 {
-				e = commitBatch()
-				if e == nil {
-					e = ev.Space(dir, o.Config.Reserve)
-				}
-				if e == nil {
-					e = begin()
+				e = indexBatch(batch)
+				clear(batch)
+				batch = batch[:0]
+			}
+		} else {
+			e = write(v)
+			if e == nil && !c.ReportOnly {
+				count(v)
+			} else if e == nil {
+				batch = append(batch, v)
+				if len(batch) == 128 {
+					e = commitBatch(batch)
+					clear(batch)
+					batch = batch[:0]
+					if e == nil {
+						e = ev.Space(dir, o.Config.Reserve)
+					}
+					if e == nil {
+						e = begin()
+					}
 				}
 			}
 		}
 		if e != nil {
-			if storageCutoff(e, "analysis") {
+			if batchOutputErr == nil && storageCutoff(e, "analysis") {
 				e = nil
 			}
 			cancel()
@@ -619,7 +746,21 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 	if e = <-done; e != nil && !(s.IndexLimited && errors.Is(e, context.Canceled)) {
 		return s, e
 	}
-	if !s.IndexLimited {
+	if rolling {
+		if !s.IndexLimited && len(batch) > 0 {
+			if e = indexBatch(batch); e != nil && (batchOutputErr != nil || !storageCutoff(e, "analysis")) {
+				return s, e
+			}
+		}
+		if hasUnexported() || s.IndexBatches == 0 {
+			if e = saveIndex(false); e != nil {
+				return s, e
+			}
+		}
+		if s.IndexBatches > 1 {
+			s.Warnings = append(s.Warnings, "Correlation uses the current batch and up to 256 recent events from the previous batch. Relationships farther apart may be missed.")
+		}
+	} else if !s.IndexLimited {
 		for p := range pending {
 			cv := o.source(p)
 			cv.Collection = "absent from manifest"
@@ -634,7 +775,7 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 			}
 		}
 		if e == nil && c.ReportOnly {
-			e = commitBatch()
+			e = commitBatch(batch)
 		}
 		if e != nil && !storageCutoff(e, "analysis") {
 			return s, e
@@ -693,27 +834,12 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 		if err := ev.Space(dir, o.Config.Reserve); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `CREATE INDEX coverage_path ON coverage(path); CREATE INDEX entity ON links(scope,kind,value,sec,nano,event); CREATE INDEX chronology ON events(ts,id); CREATE INDEX logins ON events(action,ip,username,sec); CREATE INDEX module_time ON events(module,sec); CREATE INDEX findings_event ON findings(event); CREATE INDEX findings_category ON findings(category,severity);`); err != nil {
-			return err
-		}
-		// Corroboration from incomplete or damaged sources has lower confidence.
-		if s.Issues > 0 || s.Unknown > 0 || s.Undated > 0 || s.Discontinuities > 0 {
-			if _, err := tx.ExecContext(ctx, "UPDATE links SET hit=1 WHERE hit=2 AND source IN (SELECT path FROM coverage WHERE issue<>'' OR json_extract(body,'$.Unknown')>0 OR json_extract(body,'$.Undated')>0 OR json_extract(body,'$.Discontinuities')>0)"); err != nil {
-				return err
-			}
-		}
-		if err := correlation.Run(ctx, tx, o.Config, add, s.LocalLinks); err != nil {
-			return err
-		}
-		if err := af.CheckRotations(ctx, tx, o.Config.GapHours, add); err != nil {
-			return err
-		}
-		if err := af.CheckLogins(ctx, tx, add); err != nil {
+		if err := correlateIndex(ctx, tx, o.Config, &s, add, 0); err != nil {
 			return err
 		}
 		return tx.Commit()
 	}
-	if !s.IndexLimited {
+	if !rolling && !s.IndexLimited {
 		if e = finish(); e != nil && !storageCutoff(e, "correlation") {
 			return s, e
 		}

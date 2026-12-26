@@ -10,7 +10,7 @@ import (
 // observed in the same snapshot with a matching nonempty start time.
 func processRelations(ctx context.Context, tx *sql.Tx, add Add) error {
 	if _, err := tx.ExecContext(ctx, `
- CREATE INDEX proc_id ON events(source,ts,pid) WHERE module='process' AND pid<>'';
+ CREATE INDEX IF NOT EXISTS proc_id ON events(source,ts,pid) WHERE module='process' AND pid<>'';
  CREATE TABLE process_edges(parent INTEGER,child INTEGER,kind TEXT,PRIMARY KEY(parent,child,kind)) WITHOUT ROWID;
  INSERT OR IGNORE INTO process_edges
  SELECT p.id,c.id,'parent' FROM events c JOIN events p
