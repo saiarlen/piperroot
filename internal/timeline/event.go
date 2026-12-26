@@ -15,7 +15,6 @@ import (
 	d "piperroot/internal/detection"
 	ev "piperroot/internal/evidence"
 	"piperroot/internal/jsoncheck"
-	"piperroot/internal/malware"
 	"piperroot/internal/network"
 	"piperroot/internal/nginx"
 	"piperroot/internal/persistence"
@@ -506,13 +505,7 @@ func fromFields(a ev.Artifact, n int, s string, m map[string]string, mod string,
 		}
 		e.Hits = append(e.Hits, database.Normalize(adapter, s, m)...)
 	case "source", "history", "persistence":
-		e.Hits = append(e.Hits, malware.Decoded(eng, s)...)
-		if mod == "source" && malware.RequestExecution(p, s) {
-			e.Hits = append(e.Hits, d.Signal("MAL.requestExecution", "Malware", "HIGH", "Medium", "A process or interpreter call directly references HTTP input", "Test fixture, sample code or intentionally restricted administration feature", "Review authorization and input validation. Check the access log and process evidence for execution."))
-		}
-		if sourcecode.RecursiveSpawn(s) {
-			e.Hits = append(e.Hits, d.Signal("CODE.recursiveSpawn", "Malware", "HIGH", "Medium", "Shell function backgrounds two recursive calls", "Training material or a sandbox example", "Inspect the source without running it. Compare process counts and fork failures for the same host and time."))
-		}
+		e.Hits = append(e.Hits, codeIndicators(p, s, mod == "source", eng)...)
 	case "process":
 		e.Hits = append(e.Hits, processes.Check(m)...)
 		e.Hits = append(e.Hits, processes.Workers(c, m)...)

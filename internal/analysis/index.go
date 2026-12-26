@@ -52,9 +52,10 @@ type Summary struct {
 	BaselineSHA256                                                            string `json:",omitempty"`
 	AnalyzerVersion                                                           string
 	IndexBytes                                                                int64
-	IndexLimited                                                              bool `json:",omitempty"`
-	ReportLimited                                                             bool `json:",omitempty"`
-	IndexBatches                                                              int  `json:",omitempty"`
+	IndexLimited                                                              bool  `json:",omitempty"`
+	ReportLimited                                                             bool  `json:",omitempty"`
+	IndexBatches                                                              int   `json:",omitempty"`
+	SourceFiles                                                               int64 `json:",omitempty"`
 	ArchiveMembers                                                            int
 	Engines                                                                   map[string]int
 	AuditMarkers                                                              map[string]int
@@ -73,6 +74,7 @@ type ReportBatch struct {
 	AfterEvent, KeepAfter                      int64
 	Records, Files, Findings, Unknown, Undated int64
 	Levels                                     map[string]int
+	SourceFiles                                int64
 }
 
 const schema = `
@@ -488,6 +490,10 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 		return err
 	}
 	countCoverage := func(cv *Coverage) {
+		if cv.ScannedSource {
+			s.SourceFiles++
+			s.Modules["source"]++
+		}
 		if cv.Member == 0 && cv.Collected > 0 {
 			nginxSources.observe(cv.Path, o.Config.SourceScopes[cv.Path])
 		}
@@ -536,10 +542,11 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 			countCoverage(cv)
 		case v.event != nil:
 			x := v.event
-			if x.Line > 0 {
+			logRecord := x.Line > 0 && x.Module != "source"
+			if logRecord {
 				s.Records++
 			}
-			if x.Line > 0 && !x.Header {
+			if logRecord && !x.Header {
 				s.Modules[x.Module]++
 				observeMongo(&s.MongoDiagnostics, *x)
 				observeMySQLError(&s.MySQLDiagnostics, *x)
@@ -641,7 +648,7 @@ func Analyze(ctx context.Context, o Options) (Summary, error) {
 		keepAfter := max(int64(0), next-reportLookback)
 		meta := ReportBatch{
 			AfterEvent: exportedEvent, KeepAfter: keepAfter, Records: s.Records, Files: s.Files,
-			Findings: s.Findings, Unknown: s.Unknown, Undated: s.Undated, Levels: maps.Clone(s.Levels),
+			Findings: s.Findings, Unknown: s.Unknown, Undated: s.Undated, Levels: maps.Clone(s.Levels), SourceFiles: s.SourceFiles,
 		}
 		if err := o.SaveBatch(ctx, db, meta); err != nil {
 			batchOutputErr = err

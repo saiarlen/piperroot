@@ -6,6 +6,7 @@ import (
 	ev "piperroot/internal/evidence"
 	"piperroot/internal/nginx"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -21,10 +22,16 @@ func ParseNginx(a ev.Artifact, n int, raw string, b nginx.Binding, c configs.Con
 		return gap("unsupported or ambiguous Nginx log format")
 	}
 	if b.Format.ErrorLog {
-		if e, ok := serverError(a, n, "/nginx/error.log", raw, c, loc, eng); ok {
+		// A reverse proxy can point to an Apache error log. The binding
+		// supplies site attribution; the destination supplies the log family.
+		parserPath, family := "/nginx/error.log", "Nginx"
+		if apacheLogPath("/" + strings.ToLower(a.Path)) {
+			parserPath, family = "/apache2/error.log", "Apache"
+		}
+		if e, ok := serverError(a, n, parserPath, raw, c, loc, eng); ok {
 			return e
 		}
-		return gap("unrecognized Nginx error record")
+		return gap("unrecognized " + family + " error record")
 	}
 	m, ok := b.Format.Decode(raw)
 	if !ok {

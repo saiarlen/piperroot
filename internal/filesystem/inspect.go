@@ -8,6 +8,11 @@ import (
 	"time"
 )
 
+func UploadPath(name string) bool {
+	dir := "/" + strings.Trim(path.Dir(strings.ToLower(name)), "/") + "/"
+	return strings.Contains(dir, "/upload/") || strings.Contains(dir, "/uploads/")
+}
+
 func Inspect(a ev.Artifact, head string, start time.Time) []d.Rule {
 	var out []d.Rule
 	add := func(id, level, why string) {
@@ -42,8 +47,12 @@ func Inspect(a ev.Artifact, head string, start time.Time) []d.Rule {
 		if a.Mod.After(start.Add(24 * time.Hour)) {
 			add("future", "MEDIUM", "Modification time is in the future relative to collection")
 		}
-		if (elf || script || a.Mode&0111 != 0) && (strings.Contains(p, "/tmp/") || strings.Contains(p, "/static/") || strings.Contains(p, "/upload") || strings.Contains(p, "/shm/")) {
-			add("payload", "HIGH", "Executable content or permissions in a writable or static location")
+		webAssets := UploadPath(p) || strings.Contains(path.Dir(p)+"/", "/static/")
+		transient := strings.Contains(p, "/tmp/") || strings.Contains(p, "/shm/")
+		if (elf || script) && (webAssets || transient) {
+			add("payload", "HIGH", "Executable content in a writable or static location")
+		} else if transient && !webAssets && a.Mode&0111 != 0 {
+			add("payload", "HIGH", "Execute permissions in a temporary location")
 		}
 		if (elf || script) && strings.Contains(" .png .jpg .gif .ico .css .pdf .jpeg ", " "+path.Ext(p)+" ") {
 			add("mismatch", "HIGH", "Executable content under a document or asset extension")

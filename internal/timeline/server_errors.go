@@ -14,8 +14,12 @@ import (
 
 var nginxError = regexp.MustCompile(`^(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d) \[(emerg|alert|crit|error|warn|notice|info|debug)\] (\d+)#\d+: `)
 var nginxContext = regexp.MustCompile(`, client: ([0-9a-fA-F:.]+), server: [^,]*, request: "([A-Z]{3,16} [^"\r\n]+ HTTP/[0-9.]+)"(?:, |$)`)
-var apacheError = regexp.MustCompile(`^\[([A-Z][a-z]{2} [A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})? [0-9]{4})\] \[(?:[a-z0-9_]+:)?([a-z]+)\] \[pid ([0-9]+)(?::tid [0-9]+)?\](?: \[client ([^\]]+)\])?`)
+var apacheError = regexp.MustCompile(`^\[([A-Z][a-z]{2} [A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})? [0-9]{4})\] \[(?:[a-zA-Z0-9_-]+:)?(emerg|alert|crit|error|warn|notice|info|debug|trace[1-8])\](?: \[pid ([0-9]+)(?::tid [0-9]+)?\])?(?: \[client ([^\]]+)\])?(?: |$)`)
 var phpError = regexp.MustCompile(`^\[(\d{2}-[A-Za-z]{3}-\d{4} \d\d:\d\d:\d\d)(?: ([A-Za-z0-9_+:/-]{1,64}))?\] (?:PHP )?(Fatal error|Parse error|Warning|Notice|Deprecated|ERROR|WARNING|NOTICE|ALERT|DEBUG):`)
+
+func apacheLogPath(p string) bool {
+	return strings.Contains(p, "/apache2/") || strings.Contains(p, "/apache/") || strings.Contains(p, "/httpd/")
+}
 
 // Treat free-form diagnostics as text, never as a set of key=value claims.
 func serverError(a ev.Artifact, n int, p, s string, c configs.Config, loc *time.Location, eng d.Engine) (Event, bool) {
@@ -44,14 +48,16 @@ func serverError(a ev.Artifact, n int, p, s string, c configs.Config, loc *time.
 				e.Hits = eng.Match("web", fields)
 			}
 		}
-	case (strings.Contains(p, "/httpd/") || strings.Contains(p, "/apache")) && strings.Contains(path.Base(p), "error"):
+	case apacheLogPath(p) && strings.Contains(path.Base(p), "error"):
 		parts := apacheError.FindStringSubmatch(s)
 		if parts == nil {
 			return Event{}, false
 		}
 		e.Module = "web"
 		e.Action = "apache." + parts[2]
-		e.Fields["pid"] = parts[3]
+		if parts[3] != "" {
+			e.Fields["pid"] = parts[3]
+		}
 		stamp, err = time.ParseInLocation("Mon Jan 2 15:04:05 2006", parts[1], loc)
 		if client, parseErr := netip.ParseAddrPort(parts[4]); parseErr == nil {
 			e.Fields["ip"] = client.Addr().Unmap().String()

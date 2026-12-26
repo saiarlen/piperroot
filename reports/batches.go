@@ -165,6 +165,7 @@ func (j *BatchJournal) PartialSummary(s analysis.Summary) analysis.Summary {
 	last := j.saved
 	s.Records, s.Files, s.Findings = last.Records, last.Files, last.Findings
 	s.Unknown, s.Undated, s.Levels = last.Unknown, last.Undated, last.Levels
+	s.SourceFiles = last.SourceFiles
 	s.Case.Partial, s.ReportLimited = true, true
 	s.Warnings = append(s.Warnings, "Report storage limit reached. Findings and coverage from the saved batches are included. The rest of the scan is incomplete.")
 	return s

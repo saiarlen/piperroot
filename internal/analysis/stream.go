@@ -36,6 +36,7 @@ type Coverage struct {
 	SQL                                                    *SQLCoverage             `json:",omitempty"`
 	Collection, ScopeID, ExpectedEngine                    string                   `json:",omitempty"`
 	Requested                                              bool                     `json:",omitempty"`
+	ScannedSource                                          bool                     `json:",omitempty"`
 	Collected                                              int64                    `json:",omitempty"`
 	Headers, Discontinuities, OmittedIntervals             int                      `json:",omitempty"`
 	Intervals                                              []Interval               `json:",omitempty"`
@@ -199,7 +200,6 @@ func (o Options) stream(ctx context.Context, a ev.Artifact, out chan<- result, e
 		prefix, _ := reader.Peek(64 << 10)
 		if hit, line := malware.EmbeddedScript(eng, prefix); hit != nil {
 			finding := tl.Event{Source: a.Path, SHA256: a.SHA256, Line: line, Module: "source", Action: "embedded.script", Parsed: true, Fields: map[string]string{"file": d.Safe("/" + a.Path)}, Hits: []d.Rule{*hit}}
-			c.observe(finding)
 			if !push(result{event: &finding}) {
 				return
 			}
@@ -267,6 +267,14 @@ func (o Options) stream(ctx context.Context, a ev.Artifact, out chan<- result, e
 
 }
 func (o Options) records(ctx context.Context, a ev.Artifact, c *Coverage, eng d.Engine, loc *time.Location, push func(result) bool, br *bufio.Reader, lr *io.LimitedReader, base string) {
+	mapping, mapped := o.Config.LogSources[a.Path]
+	format, custom := o.formats.Lookup(a.Path, o.Config.SourceScopes[a.Path])
+	configuration := !mapped && c.Member == 0 && nginx.IsConfig(a.Path)
+	static := !mapped && !custom && !configuration
+	if static && metadataAsset(base) {
+		c.Module = "filesystem"
+		return
+	}
 	defer func() {
 		if c.Records == 0 && logPath(base) {
 			c.warn("no log records available")
@@ -304,7 +312,10 @@ func (o Options) records(ctx context.Context, a ev.Artifact, c *Coverage, eng d.
 		c.warn("opaque binary, metadata and hash only")
 		return
 	}
-	mapping, mapped := o.Config.LogSources[a.Path]
+	if static && staticSource(base) {
+		scanSource(ctx, a, base, c, eng, push, br)
+		return
+	}
 	changes := database.NewChanges(base)
 	if mapped {
 		changes = nil
@@ -342,8 +353,6 @@ func (o Options) records(ctx context.Context, a ev.Artifact, c *Coverage, eng d.
 		csvInput, slow = false, nil
 		c.Module = "database"
 	}
-	configuration := !mapped && c.Member == 0 && nginx.IsConfig(a.Path)
-	format, custom := o.formats.Lookup(a.Path, o.Config.SourceScopes[a.Path])
 	if configuration {
 		custom = false
 		slow = nil

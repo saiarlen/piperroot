@@ -1,0 +1,95 @@
+package analysis
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"path"
+	"strings"
+
+	d "piperroot/internal/detection"
+	ev "piperroot/internal/evidence"
+	"piperroot/internal/filesystem"
+	"piperroot/internal/malware"
+	"piperroot/internal/sourcecode"
+	tl "piperroot/internal/timeline"
+)
+
+func metadataAsset(name string) bool {
+	switch path.Ext(name) {
+	case ".svg":
+		return false
+	case ".md", ".markdown", ".po", ".pot", ".mo":
+		return true
+	case ".txt":
+		switch path.Base(name) {
+		case "readme.txt", "license.txt", "licence.txt", "changelog.txt":
+			return true
+		}
+	}
+	return malware.WebAsset(name)
+}
+
+func staticSource(name string) bool {
+	if sourcecode.CodeFile(name) {
+		return true
+	}
+	switch path.Ext(name) {
+	case ".css", ".html", ".htm", ".svg":
+		return true
+	case ".txt":
+		return filesystem.UploadPath(name) && !logPath(name)
+	}
+	return false
+}
+
+// Read long minified lines in bounded windows. A little overlap preserves
+// signatures across read boundaries without indexing the source as events.
+func scanSource(ctx context.Context, a ev.Artifact, name string, c *Coverage, eng d.Engine, push func(result) bool, r *bufio.Reader) {
+	c.Module, c.ScannedSource = "source", true
+	overlap := min(1024, r.Size()/2)
+	var tail, window []byte
+	seen := make(map[string]bool)
+	for line := 1; ; {
+		if err := ctx.Err(); err != nil {
+			c.warn("source scan interrupted")
+			return
+		}
+		part, err := r.ReadSlice('\n')
+		if len(part) > 0 {
+			data := part
+			if len(tail) > 0 {
+				window = append(window[:0], tail...)
+				window = append(window, part...)
+				data = window
+			}
+			var hits []d.Rule
+			for _, rule := range tl.SourceFindings(name, strings.TrimRight(string(data), "\r\n"), eng) {
+				if !seen[rule.ID] {
+					seen[rule.ID] = true
+					hits = append(hits, rule)
+				}
+			}
+			if len(hits) > 0 {
+				e := tl.Event{Source: a.Path, SHA256: a.SHA256, Line: line, Module: "source", Action: "source.indicator", Parsed: true, Hits: hits}
+				if !push(result{event: &e}) {
+					return
+				}
+			}
+			if errors.Is(err, bufio.ErrBufferFull) {
+				tail = append(tail[:0], data[max(0, len(data)-overlap):]...)
+				continue
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				c.warn(err.Error())
+			}
+			return
+		}
+		line++
+		tail = tail[:0]
+		clear(seen)
+	}
+}

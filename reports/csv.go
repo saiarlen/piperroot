@@ -291,6 +291,7 @@ func (b *bundle) write(ctx context.Context, rows reportRows, s analysis.Summary,
 		b.row("summary", "Evidence files", strconv.Itoa(s.Case.Files))
 	}
 	b.row("summary", "Records", number(s.Records))
+	b.row("summary", "Source files scanned", number(s.SourceFiles))
 	b.row("summary", "Findings", number(s.Findings))
 	for _, level := range levels {
 		b.row("summary", level, strconv.Itoa(s.Levels[level]))
