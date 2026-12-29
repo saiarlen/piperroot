@@ -67,7 +67,7 @@ Use `advanced collect --live --mode full --output DIR` for a server-wide evidenc
 
 ## Read the results
 
-Full Scan saves `site-report.txt` and the CSVs under `/opt/piperroot/evidence/<run>/` for the standard installation. Use `--output` to choose a different private directory for runs. To reopen a report, run `sudo /opt/piperroot/piperroot open "/absolute/path/to/run"` with the folder containing `site-report.txt`.
+Full Scan saves `site-report.txt` and the CSVs under `/opt/piperroot/evidence/<run>/` for the standard installation. If the folder beside the binary is unsafe or unavailable, reports go under `/root/piperroot-evidence/<run>/`. Press **r** in the terminal report to see the actual path. Use `--output` to choose a different private directory. To reopen a report, run `sudo /opt/piperroot/piperroot open "/absolute/path/to/run"` with the folder containing `site-report.txt`.
 
 Start with log status and any coverage gaps in the site details. When present, the SQL injection summary counts distinct flagged requests in the collected logs and shows their HTTP responses. Database execution or impact requires supporting application or database evidence.
 

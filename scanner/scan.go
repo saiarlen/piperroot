@@ -27,15 +27,41 @@ type Options struct {
 	Sites                                          func(reports.SiteReport)
 }
 
-func destination(o Options) (string, error) {
-	dir := o.Output
-	if dir == "" {
-		exe, err := os.Executable()
+func startRun(o Options, reserve int64) (string, error) {
+	try := func(dir string) (string, error) {
+		parent, err := prepareDestination(o, dir)
 		if err != nil {
 			return "", err
 		}
-		dir = filepath.Join(filepath.Dir(exe), "evidence")
+		return newRun(parent, reserve)
 	}
+	if o.Output != "" {
+		return try(o.Output)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	run, defaultErr := try(filepath.Join(filepath.Dir(exe), "evidence"))
+	if defaultErr == nil || o.Root != "" {
+		return run, defaultErr
+	}
+	const fallback = "/root/piperroot-evidence"
+	run, err = try(fallback)
+	if err != nil {
+		return "", fmt.Errorf("could not save reports beside the executable (%v) or in %s (%w)", defaultErr, fallback, err)
+	}
+	return run, nil
+}
+
+func newRun(parent string, reserve int64) (string, error) {
+	if err := ev.Space(parent, reserve); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(parent, time.Now().UTC().Format("20060102-150405Z-"))
+}
+
+func prepareDestination(o Options, dir string) (string, error) {
 	parent, err := ev.Dir(filepath.Dir(dir))
 	if err != nil {
 		return "", err
@@ -129,26 +155,22 @@ func Run(ctx context.Context, o Options) (reportDir string, result analysis.Summ
 		// One worker keeps at most one source snapshot in the workspace.
 		c.Workers = 1
 	}
-	var parent string
+	var run string
 	var err error
 	if o.Dry {
-		parent, err = os.MkdirTemp("", "piperroot-preview-")
-		if err == nil {
-			defer os.RemoveAll(parent)
+		preview, previewErr := os.MkdirTemp("", "piperroot-preview-")
+		if previewErr != nil {
+			return "", result, previewErr
 		}
+		defer os.RemoveAll(preview)
+		run, err = newRun(preview, c.Reserve)
 	} else {
-		parent, err = destination(o)
+		run, err = startRun(o, c.Reserve)
 	}
 	if err != nil {
 		return "", result, err
 	}
-	if err = ev.Space(parent, c.Reserve); err != nil {
-		return "", result, err
-	}
-	run, err := os.MkdirTemp(parent, time.Now().UTC().Format("20060102-150405Z-"))
-	if err != nil {
-		return "", result, err
-	}
+	parent := filepath.Dir(run)
 	previous := runtime.GOMAXPROCS(c.CPU)
 	defer runtime.GOMAXPROCS(previous)
 	memory := debug.SetMemoryLimit(int64(c.MemoryMiB) << 20)

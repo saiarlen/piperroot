@@ -45,7 +45,7 @@ Press **Esc** to return to the site list. From there, press **i** for inventory 
 
 ## Find or reopen the files
 
-The standard install saves Full Scan reports under `/opt/piperroot/evidence/<run>/`. Press **r** from the site list to see the saved file paths.
+The standard install saves Full Scan reports under `/opt/piperroot/evidence/<run>/`. If the folder beside the binary is unsafe or unavailable, PiperRoot saves them under `/root/piperroot-evidence/<run>/`. Press **r** from the site list to see the saved file paths.
 
 | File | What it shows |
 | --- | --- |

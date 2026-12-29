@@ -25,7 +25,7 @@ func command() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "piperroot", Version: ev.Version,
 		Short: "Investigate this Linux server and write private CSV reports",
-		Long:  "Run sudo ./piperroot to choose a site scan and view results in the terminal. Evidence is saved beside the executable by default. Use --root for a staged copy. Use advanced --help for individual forensic commands.",
+		Long:  "Run sudo ./piperroot to choose a site scan and view results in the terminal. Live reports go beside the executable when possible, or in /root/piperroot-evidence. Use --root for a staged copy. Use advanced --help for individual forensic commands.",
 		Args:  cobra.NoArgs, SilenceErrors: true, SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("root") && strings.TrimSpace(o.Root) == "" {
@@ -73,7 +73,7 @@ func command() *cobra.Command {
 	}
 	flags := cmd.Flags()
 	flags.StringVar(&o.Root, "root", "", "staged evidence directory instead of live collection")
-	flags.StringVar(&o.Output, "output", "", "private evidence directory (default beside executable)")
+	flags.StringVar(&o.Output, "output", "", "private evidence directory (chosen automatically when omitted)")
 	flags.StringVar(&o.Host, "host", "", "host label for this investigation")
 	flags.StringVar(&o.Config, "config", "", "optional JSON scope and resource limits")
 	flags.StringVar(&o.Timezone, "timezone", "", "timezone for records without an offset (default UTC)")
