@@ -27,11 +27,11 @@ func (s *scan) site(name, config string) *Site {
 	return a
 }
 
-func (s *scan) virtualHost(p string, block [][]string) {
+func (s *scan) virtualHost(p string, block, inherited [][]string) {
 	header := block[0]
 	if header[0] == "upstream" && len(header) == 2 {
 		for _, v := range block[1:] {
-			if v[0] == "server" {
+			if v[0] == "server" && !slices.Contains(v[2:], "down") {
 				if addr := localEndpoint(v[1]); addr != "" {
 					s.upstreams[header[1]] = append(s.upstreams[header[1]], addr)
 				}
@@ -62,25 +62,14 @@ func (s *scan) virtualHost(p string, block [][]string) {
 	for _, v := range block[1:] {
 		arg := strings.TrimSuffix(v[1], "/")
 		switch v[0] {
-		case "root":
+		case "root", "alias":
 			if literal(arg) {
 				add(&a.Roots, arg)
 			} else {
 				s.warn("Unresolved document root in " + p)
 			}
 		case "access_log", "error_log":
-			if v[0] == "access_log" && len(v) > 2 && v[2] == "bytes" && strings.HasSuffix(arg, ".bytes") {
-				// A bandwidth counter has no requests or HTTP outcomes to inspect.
-				continue
-			}
-			if literal(arg) {
-				add(&a.Logs, arg)
-				if v[0] == "access_log" {
-					add(&a.AccessLogs, arg)
-				}
-			} else if arg != "off" {
-				s.warn("Unresolved log path in " + p)
-			}
+			s.siteLog(a, v, false)
 		case "fastcgi_pass", "proxy_pass", "uwsgi_pass", "grpc_pass":
 			if v[0] == "fastcgi_pass" && strings.Contains(arg, "php") {
 				add(&a.Stacks, "PHP-FPM")
@@ -98,6 +87,30 @@ func (s *scan) virtualHost(p string, block [][]string) {
 				add(&a.Backends, host)
 			}
 		}
+	}
+	for _, log := range inherited {
+		s.siteLog(a, log, true)
+	}
+}
+
+func (s *scan) siteLog(site *Site, args []string, inherited bool) {
+	name := args[1]
+	access := args[0] == "access_log"
+	if access && len(args) > 2 && args[2] == "bytes" && strings.HasSuffix(name, ".bytes") {
+		return
+	}
+	if !literal(name) {
+		if name != "off" {
+			s.warn("Unresolved log path in " + site.Config)
+		}
+		return
+	}
+	add(&site.Logs, name)
+	if access {
+		add(&site.AccessLogs, name)
+	}
+	if inherited {
+		add(&site.InheritedLogs, name)
 	}
 }
 
@@ -117,7 +130,7 @@ func (s *scan) apache(p, raw string) {
 			continue
 		}
 		if key == "</virtualhost>" {
-			s.virtualHost(p, block)
+			s.virtualHost(p, block, nil)
 			block = nil
 			continue
 		}
@@ -167,6 +180,81 @@ func (s *scan) attach(a *Site, root string) {
 	}
 }
 
+func (s *scan) backendTargets(backend string) []string {
+	if targets := s.upstreams[backend]; len(targets) != 0 {
+		return targets
+	}
+	return []string{backend}
+}
+
+// A shared listener can identify an app directory when its workers agree on
+// the local directory. It still cannot establish ownership by a single PID.
+func (s *scan) backendSources() {
+	for _, site := range s.Sites {
+		for _, backend := range site.Backends {
+			for _, target := range s.backendTargets(backend) {
+				owners, listening := s.listeners[target]
+				complete := s.tables["unix"]
+				if addr, err := netip.ParseAddrPort(target); err == nil {
+					all := netip.IPv6Unspecified()
+					complete = s.tables["tcp6"]
+					if addr.Addr().Is4() {
+						all = netip.IPv4Unspecified()
+						complete = complete && s.tables["tcp"]
+					}
+					if !listening {
+						owners, listening = s.listeners[netip.AddrPortFrom(all, addr.Port()).String()]
+					}
+					if !listening && addr.Addr().Is4() {
+						// The socket table cannot settle dual-stack wildcard
+						// behavior or which address localhost resolved to.
+						for _, ip := range []netip.Addr{netip.IPv6Unspecified(), netip.IPv6Loopback()} {
+							if _, possible := s.listeners[netip.AddrPortFrom(ip, addr.Port()).String()]; possible {
+								complete = false
+							}
+						}
+					}
+				} else if !strings.HasPrefix(target, "unix:") {
+					continue
+				}
+				if !listening && complete {
+					add(&site.OfflineBackends, target)
+					continue
+				}
+				if !s.attachBackend(site, owners) {
+					add(&site.UnresolvedBackends, target)
+				}
+			}
+		}
+	}
+}
+
+func (s *scan) attachBackend(site *Site, owners []string) bool {
+	if len(owners) == 0 {
+		return false
+	}
+	var dir string
+	for i, pid := range owners {
+		proc := s.processes[pid]
+		if proc == nil || !proc.localSources || i > 0 && proc.Directory != dir {
+			return false
+		}
+		dir = proc.Directory
+	}
+	folderKnown := literal(dir)
+	if folderKnown {
+		add(&site.Roots, dir)
+	}
+	for _, pid := range owners {
+		for _, log := range s.processes[pid].logs {
+			if literal(log) && len(site.Logs) < 128 {
+				add(&site.Logs, log)
+			}
+		}
+	}
+	return folderKnown
+}
+
 func (s *scan) connect() {
 	seenUnits := map[string]bool{}
 	for _, svc := range s.Services {
@@ -185,6 +273,9 @@ func (s *scan) connect() {
 	for _, a := range s.Sites {
 		for _, log := range a.Logs {
 			claim(s.logs, log, a.Name)
+			if slices.Contains(a.InheritedLogs, log) {
+				s.logs[log] = ""
+			}
 		}
 		for _, root := range a.Roots {
 			s.attach(a, root)
@@ -201,11 +292,7 @@ func (s *scan) connect() {
 			}
 		}
 		for _, backend := range a.Backends {
-			targets := s.upstreams[backend]
-			if len(targets) == 0 {
-				targets = []string{backend}
-			}
-			for _, target := range targets {
+			for _, target := range s.backendTargets(backend) {
 				pid, ok := s.sockets[target]
 				if !ok && !strings.HasPrefix(target, "unix:") {
 					addr, err := netip.ParseAddrPort(target)
@@ -277,7 +364,14 @@ func (s *scan) connect() {
 		slices.Sort(a.Stacks)
 		for _, log := range a.Logs {
 			if s.logs[log] == "" {
-				s.warn("Shared log left unattributed " + log)
+				if s.logHosts[log] == nil {
+					s.logHosts[log] = make(map[string]string)
+					s.warn("Shared log " + log)
+				}
+				claim(s.logHosts[log], a.Name, a.Name)
+				for _, alias := range a.Aliases {
+					claim(s.logHosts[log], alias, a.Name)
+				}
 			}
 		}
 	}

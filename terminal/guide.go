@@ -285,7 +285,7 @@ func (m *guide) reportView(line func(string), width int) {
 		nameWidth := min(30, max(14, width/3))
 		name := ansi.Truncate(site.Name, nameWidth, "…")
 		styled := ansi.Truncate(site.Result, max(1, width-nameWidth-4), "…")
-		if strings.Contains(site.Result, "Review") || strings.Contains(site.Result, "incomplete") || strings.Contains(site.Result, "attempts") {
+		if strings.Contains(site.Result, "Review") || strings.Contains(site.Result, "incomplete") || strings.Contains(site.Result, "attempts") || site.BackendOffline {
 			styled = guideAmber.Render(styled)
 		}
 		row := name + strings.Repeat(" ", max(2, nameWidth+2-ansi.StringWidth(name))) + styled

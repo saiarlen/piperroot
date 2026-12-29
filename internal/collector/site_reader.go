@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"piperroot/configs"
-	"piperroot/discovery"
 	ev "piperroot/internal/evidence"
 )
 
@@ -52,7 +51,7 @@ func (r *SiteReader) Open(ctx context.Context, a *ev.Artifact) (_ *os.File, err 
 	}
 	dbLog := slices.ContainsFunc(siteDatabaseLogs, func(p string) bool { return within(a.Path, p) })
 	if !a.Deferred || a.Size < 0 || a.Size > r.Config.MaxFile ||
-		(!webRoot(a.Path) && !autoLog(discovery.LogBase(a.Path)) && !dbLog) {
+		(!webRoot(a.Path) && !siteLogPath(a.Path) && !dbLog) {
 		return nil, errors.New("source outside the live site scan scope")
 	}
 	if reason := r.restricted(a.Path); reason != "" {
@@ -67,7 +66,8 @@ func (r *SiteReader) Open(ctx context.Context, a *ev.Artifact) (_ *os.File, err 
 	if err != nil {
 		return nil, err
 	}
-	if !sameSiteSource(*a, before, autoLog(a.Path)) {
+	appendable := siteLogPath(a.Path)
+	if !sameSiteSource(*a, before, appendable) {
 		return nil, errors.New("source changed since discovery")
 	}
 	if err := ev.Space(r.Output, r.Config.Reserve+a.Size); err != nil {
@@ -98,7 +98,7 @@ func (r *SiteReader) Open(ctx context.Context, a *ev.Artifact) (_ *os.File, err 
 	if err != nil {
 		return nil, err
 	}
-	if copied.Size != copied.Collected || !sameSiteSource(ev.Meta(a.Path, before), after, autoLog(a.Path)) {
+	if copied.Size != copied.Collected || !sameSiteSource(ev.Meta(a.Path, before), after, appendable) {
 		return nil, errors.New("source changed while being read")
 	}
 	if _, err := work.Seek(0, io.SeekStart); err != nil {

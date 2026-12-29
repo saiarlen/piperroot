@@ -33,6 +33,8 @@ sudo /opt/piperroot/piperroot
 
 PiperRoot detects sites through Nginx configuration, including on Hestia and CloudPanel. Full Scan checks selected website files, current and rotated web logs, and available MySQL or MariaDB logs. It can also check supported Apache logs used by those sites.
 
+For Nginx sites, Full Scan checks configured aliases, inherited logs, and supported app folders and open log files behind verified local listeners. The site details show when a configured local backend had no listener. Shared log records with no site identity stay in the server-wide results.
+
 ## Read the report
 
 When Full Scan finishes, select a website with **↑/↓** and press **Enter**.

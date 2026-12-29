@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -35,6 +36,7 @@ type Website struct {
 	Gaps                          []string         `json:",omitempty"`
 	SQLRequests                   *RequestOutcomes `json:",omitempty"`
 	Roots                         []string
+	BackendOffline                bool `json:",omitempty"`
 	Logs                          []LogResult
 	Alerts                        []SiteAlert
 	IPs                           []IPResult
@@ -93,6 +95,7 @@ func (r RequestOutcomes) responses() string {
 type LogResult struct {
 	Path, State string
 	Parsed      int
+	Shared      bool `json:",omitempty"`
 }
 
 type SiteAlert struct {
@@ -139,11 +142,24 @@ func NewSiteReport(inv *discovery.Inventory, dry bool, checks map[string]string)
 			}
 		}
 	}
+	logUsers := make(map[string]int)
+	for _, site := range inv.Sites {
+		for _, log := range site.Logs {
+			logUsers[log]++
+		}
+	}
 	for _, site := range inv.Sites {
 		if !nginx.IsConfig(strings.TrimPrefix(site.Config, "/")) {
 			continue
 		}
 		row := Website{Name: d.Safe(site.Name), Result: "Waiting", Database: "No database identified for this site", Files: "Files not checked"}
+		row.BackendOffline = len(site.OfflineBackends) != 0
+		for _, target := range site.OfflineBackends {
+			row.Gaps = append(row.Gaps, "Backend offline at "+d.Safe(target)+" (no local listener found).")
+		}
+		for _, target := range site.UnresolvedBackends {
+			row.Gaps = append(row.Gaps, "Could not verify the local app files behind "+d.Safe(target)+".")
+		}
 		for _, root := range site.Roots {
 			row.Roots = append(row.Roots, d.Safe(root))
 		}
@@ -155,10 +171,14 @@ func NewSiteReport(inv *discovery.Inventory, dry bool, checks map[string]string)
 			if state == "" {
 				state = "Not checked"
 			}
-			row.Logs = append(row.Logs, LogResult{Path: d.Safe(log), State: state})
+			shared := logUsers[log] > 1 || slices.Contains(site.InheritedLogs, log)
+			row.Logs = append(row.Logs, LogResult{Path: d.Safe(log), State: state, Shared: shared})
 		}
 		if dry {
 			row.Result = "Preview"
+			if row.BackendOffline {
+				row.Result = "Backend offline"
+			}
 		}
 		report.Sites = append(report.Sites, row)
 	}
@@ -181,6 +201,19 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 	access := make(map[string][]string, len(report.Sites))
 	coverage := make(map[string]analysis.Coverage)
 	logSites := make(map[string][]*Website)
+	sharedLogs := make(map[string]bool)
+	type fileCoverage struct {
+		checked, gaps int
+		firstGap      string
+	}
+	mergeFiles := func(total, part *fileCoverage) {
+		total.checked += part.checked
+		total.gaps += part.gaps
+		if total.firstGap == "" {
+			total.firstGap = part.firstGap
+		}
+	}
+	rootCoverage := make(map[string]*fileCoverage)
 	for i := range report.Sites {
 		site := &report.Sites[i]
 		byName[site.Name] = site
@@ -191,6 +224,10 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 			path := strings.TrimPrefix(log.Path, "/")
 			coverage[path] = analysis.Coverage{}
 			logSites[path] = append(logSites[path], site)
+			sharedLogs[path] = log.Shared
+		}
+		for _, root := range site.Roots {
+			rootCoverage[strings.TrimPrefix(root, "/")] = &fileCoverage{}
 		}
 	}
 	for _, site := range inv.Sites {
@@ -198,9 +235,6 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 			access[d.Safe(site.Name)] = append(access[d.Safe(site.Name)], d.Safe(log))
 		}
 	}
-	fileCount := make(map[string]int)
-	fileGaps := make(map[string]int)
-	firstFileGap := make(map[string]string)
 	dbRecords := 0
 	err := rows.coverage(ctx, false, func(c analysis.Coverage) error {
 		if _, ok := coverage[c.Path]; ok {
@@ -210,30 +244,30 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 		if base != c.Path && len(logSites[base]) != 0 {
 			coverage[c.Path] = c
 			for _, site := range logSites[base] {
-				site.Logs = append(site.Logs, LogResult{Path: "/" + c.Path})
+				site.Logs = append(site.Logs, LogResult{Path: "/" + c.Path, Shared: sharedLogs[base]})
 			}
 		}
-		site := inv.SiteFor(tl.Event{Source: c.Path})
-		if row := byName[site]; row != nil {
-			for _, root := range row.Roots {
-				prefix := strings.TrimPrefix(root, "/")
-				if c.Path == prefix || strings.HasPrefix(c.Path, prefix+"/") {
-					switch c.Collection {
-					case "captured", "empty", "partial":
-						fileCount[site]++
-					}
-					if c.Collection == "partial" || c.Issue != "" && c.Collection != "captured" {
-						fileGaps[site]++
-						if firstFileGap[site] == "" {
-							reason := coverageReason(c)
-							if reason == "" {
-								reason = "Only part of the file was available"
-							}
-							firstFileGap[site] = fmt.Sprintf("%s (%s)", d.Clip(filepath.Base(c.Path), 70), d.Clip(reason, 100))
-						}
-					}
-					break
+		if _, isLog := coverage[c.Path]; !isLog {
+			for dir := c.Path; dir != "." && dir != "/"; dir = filepath.Dir(dir) {
+				files := rootCoverage[dir]
+				if files == nil {
+					continue
 				}
+				switch c.Collection {
+				case "captured", "empty", "partial":
+					files.checked++
+				}
+				if c.Collection == "partial" || c.Issue != "" && c.Collection != "captured" {
+					files.gaps++
+					if files.firstGap == "" {
+						reason := coverageReason(c)
+						if reason == "" {
+							reason = "Only part of the file was available"
+						}
+						files.firstGap = fmt.Sprintf("%s (%s)", d.Clip(filepath.Base(c.Path), 70), d.Clip(reason, 100))
+					}
+				}
+				break
 			}
 		}
 		if (c.Engine == "MySQL" || c.Engine == "MariaDB") && strings.HasPrefix(c.Path, "var/log/") {
@@ -248,23 +282,48 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 	if dbRecords > 0 {
 		report.DatabaseLogs = fmt.Sprintf("%d MySQL or MariaDB log records parsed across the server", dbRecords)
 	}
+	// Files count once at the nearest root. Roll that coverage into enclosing
+	// roots so a nested alias does not hide files from a site's document root.
+	for _, dir := range slices.Backward(slices.Sorted(maps.Keys(rootCoverage))) {
+		for parent := filepath.Dir(dir); parent != "." && parent != "/"; parent = filepath.Dir(parent) {
+			if row := rootCoverage[parent]; row != nil {
+				mergeFiles(row, rootCoverage[dir])
+				break
+			}
+		}
+	}
 	for i := range report.Sites {
 		site := &report.Sites[i]
-		if fileCount[site.Name] > 0 {
-			site.Files = fmt.Sprintf("%d site files checked", fileCount[site.Name])
+		var files fileCoverage
+		roots := make(map[string]bool, len(site.Roots))
+		for _, root := range site.Roots {
+			roots[strings.TrimPrefix(root, "/")] = true
+		}
+	rootLoop:
+		for _, root := range site.Roots {
+			dir := strings.TrimPrefix(root, "/")
+			for parent := filepath.Dir(dir); parent != "." && parent != "/"; parent = filepath.Dir(parent) {
+				if roots[parent] {
+					continue rootLoop
+				}
+			}
+			mergeFiles(&files, rootCoverage[dir])
+		}
+		if files.checked > 0 {
+			site.Files = fmt.Sprintf("%d site files checked", files.checked)
 		} else if len(site.Roots) == 0 {
 			site.Gaps = append(site.Gaps, "No website folder was identified.")
 		} else {
 			site.Gaps = append(site.Gaps, "No site files could be checked.")
 		}
-		if n := fileGaps[site.Name]; n > 0 {
-			reason := fmt.Sprintf("%d site files had coverage gaps, including %s.", n, firstFileGap[site.Name])
+		if n := files.gaps; n > 0 {
+			reason := fmt.Sprintf("%d site files had coverage gaps, including %s.", n, files.firstGap)
 			if n == 1 {
-				reason = fmt.Sprintf("Site file check incomplete for %s.", firstFileGap[site.Name])
+				reason = fmt.Sprintf("Site file check incomplete for %s.", files.firstGap)
 			}
 			site.Gaps = append(site.Gaps, reason)
 		}
-		accessParsed, logGaps := false, 0
+		accessParsed, sharedAccessParsed, logGaps := false, false, 0
 		firstLogGap := ""
 		for j := range site.Logs {
 			log := &site.Logs[j]
@@ -292,12 +351,16 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 					firstLogGap = fmt.Sprintf("%s (%s)", d.Clip(filepath.Base(log.Path), 70), log.State)
 				}
 			}
-			accessParsed = accessParsed || c.Parsed > 0 &&
-				(slices.Contains(access[site.Name], log.Path) || slices.Contains(access[site.Name], discovery.LogBase(log.Path)))
+			if c.Parsed > 0 && (slices.Contains(access[site.Name], log.Path) || slices.Contains(access[site.Name], discovery.LogBase(log.Path))) {
+				accessParsed = accessParsed || !log.Shared || c.NginxRequestSites[site.Name]
+				sharedAccessParsed = sharedAccessParsed || log.Shared
+			}
 		}
 		switch {
 		case len(access[site.Name]) == 0:
 			site.Gaps = append(site.Gaps, "No request log was configured for this site.")
+		case !accessParsed && sharedAccessParsed:
+			site.Gaps = append(site.Gaps, "Request logs are shared. Only records that identify this site can be linked to it.")
 		case !accessParsed:
 			site.Gaps = append(site.Gaps, "No requests could be read from the configured logs.")
 		}
@@ -406,6 +469,13 @@ func buildSiteReport(ctx context.Context, rows reportRows, s analysis.Summary, i
 				site.Result += " / Check incomplete"
 			}
 		}
+		if site.BackendOffline {
+			if site.Findings == 0 {
+				site.Result = "Backend offline / Check incomplete"
+			} else {
+				site.Result += " / Backend offline"
+			}
+		}
 	}
 	return report, nil
 }
@@ -475,15 +545,24 @@ func (s Website) Detail() []string {
 			lines = append(lines, "• "+reason)
 		}
 	}
-	lines = append(lines, "", s.Files, s.Database, "")
+	lines = append(lines, "", s.Files, s.Database)
+	if len(s.Roots) > 0 {
+		lines = append(lines, "", "Site and app paths")
+		lines = append(lines, s.Roots...)
+	}
+	lines = append(lines, "")
 	if len(s.Logs) == 0 {
 		lines = append(lines, "No site log path identified")
 	} else {
-		lines = append(lines, "Web logs")
+		lines = append(lines, "Web and app logs")
 	}
 	for _, log := range s.Logs {
 		line := log.Path + "  " + log.State
-		if log.Parsed > 0 {
+		if log.Shared && log.Parsed > 0 {
+			line += fmt.Sprintf(" (%d parsed from the shared log)", log.Parsed)
+		} else if log.Shared {
+			line += " (shared log)"
+		} else if log.Parsed > 0 {
 			line += fmt.Sprintf(" (%d parsed)", log.Parsed)
 		}
 		lines = append(lines, line)

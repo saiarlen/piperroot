@@ -29,10 +29,13 @@ import (
 type Site struct {
 	Name, Config                                                        string
 	Aliases, Roots, Logs, AccessLogs, Backends, Stacks, Databases, PIDs []string
+	InheritedLogs, OfflineBackends, UnresolvedBackends                  []string
 }
 type Service struct {
 	Name, PID, Executable, Directory, Unit string
 	Listeners                              []string
+	localSources                           bool
+	logs                                   []string
 }
 
 // Database identifies a candidate by executable, never by a port alone.
@@ -76,6 +79,7 @@ type Inventory struct {
 	Services                     []*Service
 	Warnings                     []string
 	paths, logs, databases, pids map[string]string
+	logHosts                     map[string]map[string]string
 }
 
 func add(list *[]string, value string) {
@@ -105,10 +109,16 @@ func (i *Inventory) SiteFor(e tl.Event) string {
 		return i.pids[pid]
 	}
 	src := "/" + strings.TrimPrefix(e.Source, "/")
-	if name, ok := i.logs[src]; ok {
-		return name
+	log := src
+	name, ok := i.logs[log]
+	if !ok {
+		log = LogBase(src)
+		name, ok = i.logs[log]
 	}
-	if name, ok := i.logs[LogBase(src)]; ok {
+	if ok {
+		if name == "" && e.Module == "web" && strings.HasPrefix(e.Fields["log_format"], "nginx.") {
+			return i.logHosts[log][strings.ToLower(e.Fields["app"])]
+		}
 		return name
 	}
 	for dir := src; dir != "/"; dir = path.Dir(dir) {
@@ -123,13 +133,11 @@ func (i *Inventory) SiteFor(e tl.Event) string {
 }
 
 // NginxSites uses the same vhost inventory rules during planning and analysis.
-func NginxSites(tree *nginx.Tree) ([]*Site, []string) {
-	s := &scan{
-		Inventory: &Inventory{},
-		byName:    make(map[string]*Site),
-		upstreams: make(map[string][]string),
-	}
+func NginxSites(tree *nginx.Tree, snapshot []byte) ([]*Site, []string) {
+	s := newScan(&Inventory{pids: map[string]string{}})
+	s.processesFrom(snapshot)
 	warnings := tree.Sites(s.virtualHost)
+	s.backendSources()
 	slices.SortFunc(s.Sites, func(a, b *Site) int { return strings.Compare(a.Name, b.Name) })
 	return s.Sites, warnings
 }
@@ -146,11 +154,19 @@ type scan struct {
 	processes map[string]*Service
 	sockets   map[string]string
 	units     map[string]string
+	listeners map[string][]string
+	tables    map[string]bool
+}
+
+func newScan(inv *Inventory) *scan {
+	return &scan{Inventory: inv, byName: map[string]*Site{}, projects: map[string]*project{},
+		upstreams: map[string][]string{}, processes: map[string]*Service{}, sockets: map[string]string{},
+		units: map[string]string{}, listeners: map[string][]string{}, tables: map[string]bool{}}
 }
 
 func Discover(ctx context.Context, dir string, c ev.Case) (*Inventory, error) {
-	inv := &Inventory{Host: c.Host, identities: map[string]processIdentity{}, paths: map[string]string{}, logs: map[string]string{}, pids: map[string]string{}, databases: map[string]string{}}
-	s := &scan{Inventory: inv, byName: map[string]*Site{}, projects: map[string]*project{}, upstreams: map[string][]string{}, processes: map[string]*Service{}, sockets: map[string]string{}, units: map[string]string{}}
+	inv := &Inventory{Host: c.Host, paths: map[string]string{}, logs: map[string]string{}, pids: map[string]string{}, databases: map[string]string{}, logHosts: map[string]map[string]string{}}
+	s := newScan(inv)
 	var tree nginx.Tree
 	apacheAvailable := map[string]string{}
 	enabled := map[string]bool{}
@@ -257,6 +273,7 @@ func Discover(ctx context.Context, dir string, c ev.Case) (*Inventory, error) {
 		}
 	}
 	tree.Sites(s.virtualHost)
+	s.backendSources()
 	s.connect()
 	return inv, nil
 }
@@ -370,16 +387,23 @@ func (p *project) inspect(file, data string) {
 }
 
 func (s *scan) processesFrom(b []byte) error {
+	s.identities = make(map[string]processIdentity)
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	sc.Buffer(nil, 256<<10)
 	for sc.Scan() {
 		var rec struct {
-			PID, Name, Exe, Cwd, Cgroup, Local, Kthread, Timestamp string
-			StartTicks                                             string `json:"start_ticks"`
-			State                                                  string `json:"socket_state"`
+			PID, Name, Exe, Cwd, Cgroup, Local, Kthread, Timestamp, Source, Protocol string
+			Owners, Logs                                                             []string
+			SiteLocal                                                                bool   `json:"site_local"`
+			StartTicks                                                               string `json:"start_ticks"`
+			State                                                                    string `json:"socket_state"`
 		}
 		if json.Unmarshal(sc.Bytes(), &rec) != nil {
 			s.warn("Malformed process record")
+			continue
+		}
+		if rec.Source == "listener_table" {
+			s.tables[rec.Protocol] = true
 			continue
 		}
 		if _, err := strconv.ParseUint(rec.PID, 10, 32); err != nil {
@@ -406,6 +430,14 @@ func (s *scan) processesFrom(b []byte) error {
 						rec.PID = ""
 					}
 					claim(s.sockets, addr, rec.PID)
+					owners := rec.Owners
+					if rec.PID != "" {
+						owners = []string{rec.PID}
+					}
+					if _, duplicate := s.listeners[addr]; duplicate {
+						owners = nil
+					}
+					s.listeners[addr] = owners
 				}
 			}
 			continue
@@ -445,7 +477,8 @@ func (s *scan) processesFrom(b []byte) error {
 				break
 			}
 		}
-		svc := &Service{Name: rec.Name, PID: rec.PID, Executable: rec.Exe, Directory: rec.Cwd, Unit: unit}
+		svc := &Service{Name: rec.Name, PID: rec.PID, Executable: rec.Exe, Directory: rec.Cwd, Unit: unit,
+			localSources: rec.SiteLocal, logs: rec.Logs}
 		if svc.Name == "" {
 			svc.Name = path.Base(rec.Exe)
 		}
@@ -467,11 +500,12 @@ func localEndpoint(addr string) string {
 		}
 		return ""
 	}
-	if !strings.Contains(addr, "://") {
+	explicitScheme := strings.Contains(addr, "://")
+	if !explicitScheme {
 		addr = "http://" + addr
 	}
 	u, err := url.Parse(addr)
-	if err != nil || u.User != nil || u.Port() == "" {
+	if err != nil || u.User != nil {
 		return ""
 	}
 	host := u.Hostname()
@@ -482,7 +516,16 @@ func localEndpoint(addr string) string {
 	if err != nil || !ip.IsLoopback() {
 		return ""
 	}
-	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	portText := u.Port()
+	if portText == "" && explicitScheme {
+		switch u.Scheme {
+		case "http":
+			portText = "80"
+		case "https":
+			portText = "443"
+		}
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
 	if err != nil || port == 0 {
 		return ""
 	}

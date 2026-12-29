@@ -53,8 +53,10 @@ type fragment struct {
 	scope      string
 	directives [][]string
 	standalone [][]string
-	blocks     [][][]string
+	top, http  [][]string
+	blocks     []siteDirectives
 }
+type siteDirectives struct{ lines, direct [][]string }
 type configLink struct{ target, scope string }
 type includeRef struct{ file, pattern string }
 
@@ -455,12 +457,44 @@ func (t *Tree) Resolve() (Formats, []string) {
 
 // Sites uses the same include graph as log decoding. In a partial export
 // without a main config, available-only vhosts cannot establish ownership.
-func (t *Tree) Sites(visit func(string, [][]string)) []string {
+func (t *Tree) Sites(visit func(string, [][]string, [][]string)) []string {
 	_, warnings := t.Resolve()
 	names := slices.Sorted(maps.Keys(t.parts))
 	hasMain := t.mainSeen || slices.ContainsFunc(names, rootConfig)
 	enabled := make(map[string]bool)
 	remaining := 65536
+	defaults := make(map[string][][]string)
+	var mains []string
+	for _, name := range names {
+		if rootConfig(name) {
+			mains = append(mains, name)
+		}
+	}
+	for alias, link := range t.links {
+		if rootConfig(alias) && t.parts[link.target].info != nil {
+			mains = append(mains, link.target)
+		}
+	}
+	slices.Sort(mains)
+	for _, main := range slices.Compact(mains) {
+		topFiles, httpFiles := map[string]bool{main: true}, make(map[string]bool)
+		top := t.scopeLogs(main, t.parts[main].top, topFiles, &remaining)
+		var http [][]string
+		for _, p := range slices.Sorted(maps.Keys(topFiles)) {
+			http = append(http, t.scopeLogs(p, t.parts[p].http, httpFiles, &remaining)...)
+		}
+		logs := append(http, missingLogs(http, top)...)
+		for p := range httpFiles {
+			topFiles[p] = true
+		}
+		for p := range topFiles {
+			if _, assigned := defaults[p]; assigned {
+				defaults[p] = nil
+			} else {
+				defaults[p] = logs
+			}
+		}
+	}
 	if !hasMain {
 		for alias, link := range t.links {
 			if path.Dir(alias) == "etc/nginx/sites-enabled" && path.Dir(link.target) == "etc/nginx/sites-available" {
@@ -474,16 +508,57 @@ func (t *Tree) Sites(visit func(string, [][]string)) []string {
 			continue
 		}
 		for _, block := range f.blocks {
+			var inherited [][]string
+			lines := block.lines
 			if f.info.Referenced && remaining >= 0 {
-				block = t.siteBlock(p, block, &remaining)
+				lines = t.siteBlock(p, lines, &remaining)
+				if lines[0][0] == "server" && len(defaults[p]) > 0 {
+					direct := t.scopeLogs(p, block.direct, map[string]bool{p: true}, &remaining)
+					if remaining >= 0 {
+						inherited = missingLogs(direct, defaults[p])
+					}
+				}
 			}
-			visit("/"+p, block)
+			visit("/"+p, lines, inherited)
 		}
 	}
 	if remaining < 0 {
 		warnings = append(warnings, "Nginx site include limit reached. Some site details may be missing.")
 	}
 	return warnings
+}
+
+func missingLogs(direct, defaults [][]string) [][]string {
+	var inherited [][]string
+	for _, log := range defaults {
+		if !slices.ContainsFunc(direct, func(args []string) bool { return args[0] == log[0] }) {
+			inherited = append(inherited, log)
+		}
+	}
+	return inherited
+}
+
+// Only includes at this level can supply log defaults for the whole scope.
+func (t *Tree) scopeLogs(file string, lines [][]string, seen map[string]bool, remaining *int) [][]string {
+	var logs [][]string
+	for _, args := range lines {
+		*remaining -= 1
+		if *remaining < 0 {
+			return nil
+		}
+		switch args[0] {
+		case "access_log", "error_log":
+			logs = append(logs, args)
+		case "include":
+			for _, target := range t.includes[includeRef{file, args[1]}] {
+				if !seen[target] {
+					seen[target] = true
+					logs = append(logs, t.scopeLogs(target, t.parts[target].top, seen, remaining)...)
+				}
+			}
+		}
+	}
+	return logs
 }
 
 func (t *Tree) siteBlock(file string, block [][]string, remaining *int) [][]string {

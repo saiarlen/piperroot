@@ -33,6 +33,7 @@ type Coverage struct {
 	MongoDiagnostics                                       *MongoCoverage           `json:",omitempty"`
 	NginxConfig                                            *nginx.ConfigInfo        `json:",omitempty"`
 	NginxFormat                                            string                   `json:",omitempty"`
+	NginxRequestSites                                      map[string]bool          `json:",omitempty"`
 	SQL                                                    *SQLCoverage             `json:",omitempty"`
 	Collection, ScopeID, ExpectedEngine                    string                   `json:",omitempty"`
 	Requested                                              bool                     `json:",omitempty"`
@@ -393,6 +394,15 @@ func (o Options) records(ctx context.Context, a ev.Artifact, c *Coverage, eng d.
 	var pg tl.PGWindow
 	emit := func(v *tl.Event) bool {
 		c.observe(*v)
+		if c.ScopeID == "" && o.Application != nil && v.Parsed && v.Fields["method"] != "" &&
+			v.Fields["app"] != "" && strings.HasPrefix(v.Fields["log_format"], "nginx.") {
+			if site := o.Application(*v); site != "" {
+				if c.NginxRequestSites == nil {
+					c.NginxRequestSites = make(map[string]bool)
+				}
+				c.NginxRequestSites[d.Safe(site)] = true
+			}
+		}
 		return push(result{event: v})
 	}
 	defer pg.Flush(emit)

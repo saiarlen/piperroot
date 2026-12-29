@@ -51,6 +51,7 @@ type acquisition struct {
 	seen            map[string]bool
 	queue           []string
 	nginxTree       nginx.Tree
+	siteSnapshot    []byte
 	siteConfigBytes int64
 	siteHintBytes   int64
 	deferredBytes   int64

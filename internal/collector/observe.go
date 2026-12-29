@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	ev "piperroot/internal/evidence"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -66,6 +67,13 @@ func (a *acquisition) observe(proc string) error {
 	}
 	owners := map[string]string{}
 	starts := map[string]string{}
+	sharedOwners := map[string][]string{}
+	var siteMount string
+	var siteRoot os.FileInfo
+	if a.Sites != nil {
+		siteMount, _ = os.Readlink(filepath.Join(proc, "self/ns/mnt"))
+		siteRoot, _ = os.Stat(filepath.Join(proc, "self/root"))
+	}
 	d, e := os.Open(proc)
 	if e != nil {
 		return e
@@ -109,7 +117,7 @@ func (a *acquisition) observe(proc string) error {
 				continue
 			}
 		}
-		var inodes, deleted []string
+		var inodes, deleted, logs []string
 		m := map[string]any{"pid": pid, "cmd": strings.ReplaceAll(read(pid+"/cmdline"), "\x00", " "), "cgroup": read(pid + "/cgroup")}
 		for l := range strings.SplitSeq(read(pid+"/status"), "\n") {
 			k, v, _ := strings.Cut(l, ":")
@@ -129,6 +137,14 @@ func (a *acquisition) observe(proc string) error {
 		if m["kthread"] != "1" && (exe != "" || m["cmd"] != "") {
 			if cwd, err := os.Readlink(filepath.Join(proc, pid, "cwd")); err == nil && cwd != "/" {
 				m["cwd"] = cwd
+			}
+		}
+		local := false
+		if siteRoot != nil && siteMount != "" && before != nil && m["kthread"] != "1" {
+			namespace, err := os.Readlink(filepath.Join(proc, pid, "ns/mnt"))
+			if err == nil && namespace == siteMount {
+				root, err := os.Stat(filepath.Join(proc, pid, "root"))
+				local = err == nil && os.SameFile(siteRoot, root)
 			}
 		}
 		fd := filepath.Join(proc, pid, "fd")
@@ -159,6 +175,18 @@ func (a *acquisition) observe(proc string) error {
 				if strings.HasSuffix(link, " (deleted)") {
 					deleted = append(deleted, link)
 				}
+				if local && len(logs) < 32 && strings.HasPrefix(link, "/") &&
+					siteLogPath(strings.TrimPrefix(link, "/")) && !slices.Contains(logs, link) {
+					for line := range strings.SplitSeq(read(pid+"/fdinfo/"+n), "\n") {
+						if flags, ok := strings.CutPrefix(line, "flags:"); ok {
+							mode, err := strconv.ParseUint(strings.TrimSpace(flags), 8, 64)
+							if err == nil && mode&3 != 0 {
+								logs = append(logs, link)
+							}
+							break
+						}
+					}
+				}
 			}
 			dir.Close()
 			m["sockets"] = sockets
@@ -180,8 +208,26 @@ func (a *acquisition) observe(proc string) error {
 			m["start_ticks"], starts[pid] = before[19], before[19]
 			m["user_ticks"], m["system_ticks"] = before[11], before[12]
 		}
+		if local {
+			m["site_local"] = true
+			if len(logs) != 0 {
+				slices.Sort(logs)
+				m["logs"] = logs
+			}
+		}
 		for _, key := range inodes {
 			if other, seen := owners[key]; seen && other != pid {
+				if a.Sites != nil {
+					if other != "" {
+						sharedOwners[key] = []string{other, pid}
+					} else if group := sharedOwners[key]; len(group) > 0 && !slices.Contains(group, pid) {
+						if len(group) < 32 {
+							sharedOwners[key] = append(group, pid)
+						} else {
+							delete(sharedOwners, key)
+						}
+					}
+				}
 				owners[key] = ""
 				failures++
 			} else if len(owners) < 65536 {
@@ -195,6 +241,12 @@ func (a *acquisition) observe(proc string) error {
 			emit(map[string]any{"pid": pid, "deleted_fd": link})
 		}
 	}
+	emitSocket := func(inode string, m map[string]any) {
+		if group := sharedOwners[inode]; len(group) != 0 {
+			m["owners"] = group
+		}
+		emit(m)
+	}
 	for _, proto := range []string{"tcp", "tcp6", "udp", "udp6"} {
 		f, e := os.Open(filepath.Join(proc, "net", proto))
 		if e != nil {
@@ -202,20 +254,23 @@ func (a *acquisition) observe(proc string) error {
 			continue
 		}
 		s := bufio.NewScanner(f)
-		s.Scan()
+		complete := s.Scan()
 		for s.Scan() {
 			if x.Issue != "" || a.ctx.Err() != nil {
 				break
 			}
 			v := strings.Fields(s.Text())
 			if len(v) < 10 {
+				complete = false
 				failures++
 				continue
 			}
-			emit(map[string]any{"pid": owners[v[9]], "start_ticks": starts[owners[v[9]]], "protocol": proto, "local": endpoint(v[1]), "destination": endpoint(v[2]), "socket_state": v[3], "inode": v[9]})
+			emitSocket(v[9], map[string]any{"pid": owners[v[9]], "start_ticks": starts[owners[v[9]]], "protocol": proto, "local": endpoint(v[1]), "destination": endpoint(v[2]), "socket_state": v[3], "inode": v[9]})
 		}
 		if s.Err() != nil {
 			failures++
+		} else if a.Sites != nil && complete && x.Issue == "" && a.ctx.Err() == nil && strings.HasPrefix(proto, "tcp") {
+			emit(map[string]any{"source": "listener_table", "protocol": proto})
 		}
 		f.Close()
 	}
@@ -224,17 +279,25 @@ func (a *acquisition) observe(proc string) error {
 	if file, err := os.Open(filepath.Join(proc, "net/unix")); err == nil {
 		defer file.Close()
 		rows := bufio.NewScanner(file)
+		complete := false
 		for rows.Scan() && x.Issue == "" && a.ctx.Err() == nil {
 			fields := strings.Fields(rows.Text())
-			if len(fields) != 8 || fields[3] != "00010000" || fields[4] != "0001" || fields[5] != "01" || !strings.HasPrefix(fields[7], "/") {
+			if len(fields) > 0 && fields[0] == "Num" {
+				complete = true
+				continue
+			}
+			if len(fields) < 8 || fields[3] != "00010000" || fields[4] != "0001" || fields[5] != "01" || !strings.HasPrefix(fields[7], "/") {
 				continue
 			}
 			inode := fields[6]
 			pid := owners[inode]
-			emit(map[string]any{"pid": pid, "start_ticks": starts[pid], "protocol": "unix", "local": "unix:" + fields[7], "socket_state": "0A", "inode": inode})
+			socketPath := rows.Text()[strings.IndexByte(rows.Text(), '/'):]
+			emitSocket(inode, map[string]any{"pid": pid, "start_ticks": starts[pid], "protocol": "unix", "local": "unix:" + socketPath, "socket_state": "0A", "inode": inode})
 		}
 		if rows.Err() != nil {
 			failures++
+		} else if a.Sites != nil && complete && x.Issue == "" && a.ctx.Err() == nil {
+			emit(map[string]any{"source": "listener_table", "protocol": "unix"})
 		}
 	} else {
 		failures++
@@ -243,6 +306,9 @@ func (a *acquisition) observe(proc string) error {
 		x.Issue += fmt.Sprintf(" %d missing, raced or capped proc observations", failures)
 	}
 	x.Size = int64(b.Len())
+	if a.Sites != nil {
+		a.siteSnapshot = b.Bytes()
+	}
 	if e = a.copy(&x, &b); e != nil {
 		return e
 	}

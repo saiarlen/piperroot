@@ -13,7 +13,7 @@ func directives(data string) ([][]string, error) {
 }
 
 func parseDirectives(data string, f *fragment) ([][]string, error) {
-	blockDepth, count := 0, 0
+	blockDepth, httpDepth, count := 0, 0, 0
 	invalid := errors.New("unsupported or malformed Nginx configuration")
 	if !utf8.ValidString(data) || strings.IndexByte(data, 0) >= 0 || len(data) > 1<<20 {
 		return nil, invalid
@@ -102,6 +102,9 @@ func parseDirectives(data string, f *fragment) ([][]string, error) {
 				if depth == blockDepth {
 					blockDepth = 0
 				}
+				if depth == httpDepth {
+					httpDepth = 0
+				}
 				depth--
 				if len(args) != 0 || depth < 0 {
 					return nil, invalid
@@ -122,7 +125,10 @@ func parseDirectives(data string, f *fragment) ([][]string, error) {
 						return nil, invalid
 					}
 					blockDepth = depth
-					f.blocks = append(f.blocks, [][]string{args})
+					f.blocks = append(f.blocks, siteDirectives{lines: [][]string{args}})
+				}
+				if depth == 1 && args[0] == "http" {
+					httpDepth = depth
 				}
 				// Tables such as map and geo contain data entries that can
 				// look like directives. Stream and mail have different logs.
@@ -138,8 +144,11 @@ func parseDirectives(data string, f *fragment) ([][]string, error) {
 					if count > 4096 {
 						return nil, invalid
 					}
-					last := len(f.blocks) - 1
-					f.blocks[last] = append(f.blocks[last], args)
+					block := &f.blocks[len(f.blocks)-1]
+					block.lines = append(block.lines, args)
+					if depth == blockDepth {
+						block.direct = append(block.direct, args)
+					}
 				}
 				if ignored[depth] {
 					args = nil
@@ -147,11 +156,19 @@ func parseDirectives(data string, f *fragment) ([][]string, error) {
 				}
 				if f != nil && blockDepth == 0 && len(args) > 1 {
 					switch args[0] {
-					case "include", "server_name", "root", "access_log", "error_log", "fastcgi_pass", "proxy_pass", "uwsgi_pass", "grpc_pass":
+					case "include", "server_name", "root", "alias", "access_log", "error_log", "fastcgi_pass", "proxy_pass", "uwsgi_pass", "grpc_pass":
 						if len(f.standalone) >= 1024 {
 							return nil, invalid
 						}
 						f.standalone = append(f.standalone, args)
+					}
+					if args[0] == "include" || args[0] == "access_log" || args[0] == "error_log" {
+						switch {
+						case depth == 0:
+							f.top = append(f.top, args)
+						case depth == httpDepth:
+							f.http = append(f.http, args)
+						}
 					}
 				}
 				switch args[0] {

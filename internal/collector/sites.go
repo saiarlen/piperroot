@@ -42,10 +42,15 @@ func webRoot(name string) bool {
 	}
 	parts := strings.Split(name, "/")
 	if len(parts) >= 3 && parts[0] == "home" {
-		return parts[2] == "htdocs" || (len(parts) >= 5 && parts[2] == "web" &&
-			(parts[4] == "public_html" || parts[4] == "public_shtml"))
+		return !strings.HasPrefix(parts[1], ".") && !strings.HasPrefix(parts[2], ".")
 	}
-	return strings.HasPrefix(name, "var/www/")
+	return strings.HasPrefix(name, "var/www/") || strings.HasPrefix(name, "srv/") ||
+		strings.HasPrefix(name, "opt/") || within(name, "usr/share/nginx/html") || within(name, "usr/share/nginx/www")
+}
+
+func siteLogPath(name string) bool {
+	base := discovery.LogBase(name)
+	return autoLog(base) || webRoot(base) && strings.HasSuffix(base, ".log")
 }
 
 func (a *acquisition) checkSiteFile(name string) FileCheck {
@@ -81,7 +86,8 @@ func (a *acquisition) collectSites() error {
 	if err := a.captureSiteIncludes(); err != nil {
 		return err
 	}
-	sites, warnings := discovery.NginxSites(&a.nginxTree)
+	sites, warnings := discovery.NginxSites(&a.nginxTree, a.siteSnapshot)
+	a.siteSnapshot = nil
 	if len(warnings) > 0 {
 		a.data.Partial = true
 		a.data.Warnings = append(a.data.Warnings, warnings...)
@@ -100,7 +106,7 @@ func (a *acquisition) collectSites() error {
 				continue
 			}
 			checked[name] = true
-			if !autoLog(name) {
+			if !siteLogPath(name) {
 				checks = append(checks, FileCheck{Path: name, Status: "outside site log locations"})
 				continue
 			}
@@ -163,7 +169,7 @@ func (a *acquisition) collectSites() error {
 		a.stage = "Checking " + site.Name
 		for _, log := range site.Logs {
 			name := strings.TrimPrefix(log, "/")
-			if autoLog(name) {
+			if siteLogPath(name) {
 				if err := a.siteLog(name); err != nil {
 					return err
 				}
@@ -192,6 +198,11 @@ func (a *acquisition) collectSites() error {
 			if webRoot(name) {
 				a.data.Scope = append(a.data.Scope, name)
 				if err := a.visit(name); err != nil {
+					return err
+				}
+			} else if !a.seen[name] {
+				a.seen[name] = true
+				if err := a.record(ev.Artifact{Path: name, Issue: "outside site file locations"}); err != nil {
 					return err
 				}
 			}
